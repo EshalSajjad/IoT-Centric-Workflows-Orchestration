@@ -5,9 +5,8 @@ protocols from *Demo: Orchflow* (ICDCS 2024), rebuilt in Python so the same logi
 fast reproducible **simulation** and in a **live** MQTT deployment, with every event logged
 so Table I can be regenerated with one command.
 
-> Status: GOM/LOM, the simulator, the live MQTT runtime, Table I metrics and the live
-> dashboard are in. Next: paper-shaped testbed, attackers, trust engine.
-> Plan: `PLAN_v2.pdf`. Contracts explained: [`docs/contracts.md`](docs/contracts.md).
+> Setup, Table I reproduction and status: see the [repository README](../README.md).
+> Contracts explained: [`docs/contracts.md`](docs/contracts.md).
 > Differences from the legacy code and the paper: [`docs/deviations.md`](docs/deviations.md).
 
 ## Layout
@@ -20,8 +19,10 @@ src/orchflow/runtime/live/  Track 3: MQTT runtime
 src/orchflow/cli.py         Track 3: `orchflow` command
 src/orchflow/viz/           live dashboard: workflow monitor, incident map, ALOHA plume
 src/orchflow/adversary/     attackers among the devices (docs/adversary.md)
-workflows/ configs/ experiments/   YAML inputs (examples included)
-deploy/local  deploy/oracle        Docker Compose / Oracle VM setup
+workflows/ configs/               YAML inputs: workflows and testbeds
+experiments/                       one YAML per run; table1/ = Table I, attacks/ = attack examples
+deploy/local                       Docker Compose on one machine
+deploy/vm                          multi-VM setup (bootstrap.sh, orchflow_vm.py); Oracle too
 docs/                       contracts, protocol, deviations, decisions
 tests/                      contract tests (+ each track's tests)
 ```
