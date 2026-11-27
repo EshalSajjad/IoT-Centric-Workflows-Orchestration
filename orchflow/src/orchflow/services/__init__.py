@@ -64,8 +64,8 @@ def _around(name: str, mean: float, sd: float, lo: float, hi: float, unit: str,
         return {"value": value, "unit": unit, "reading": f"{value} {unit}"}
 
 
-# the demo's ALOHA run: wind 7 mph (~6 knots) from the SW
-_around("wind_speed", 6, 1.5, 1, 40, "knots")              # unit: Main_Rasp_IoT.java:2337
+# the demo's ALOHA run (viz/data/aloha_output_0.kml): wind 9 mph (~8 knots) from the SW
+_around("wind_speed", 8, 1.5, 1, 40, "knots")              # unit: Main_Rasp_IoT.java:2337
 _around("wind_direction", 225, 15, 0, 359, "azimuth", wrap=True)  # unit: :2360
 _reading("temperature", 20, 30, "°C")             # range + unit: :2156, :2383 (legacy)
 _reading("humidity", 0, 100, "RH")                # unit: :2406

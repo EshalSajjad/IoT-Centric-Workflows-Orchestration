@@ -1,7 +1,7 @@
 # Table I replication: traffic workload, LOM, legacy mobility, sim, 60 min, paper testbed (20 x 20).
 # Mobility: what the legacy code did (fixed residence table + probability rule, deviations D4).
 #   orchflow run experiments/table1/traffic_lom_legacy.yaml
-#   orchflow table1 results/table1-traffic-lom-legacy
+#   orchflow table1 results/table1-traffic-lom-legacy-<timestamp>      (run prints the exact folder)
 name: table1-traffic-lom-legacy
 workflow: ../../workflows/traffic.yaml
 testbed: ../../configs/testbed_20x20.yaml

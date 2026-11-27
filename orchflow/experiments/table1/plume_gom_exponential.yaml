@@ -2,7 +2,7 @@
 # Mobility: the paper's exponential residence, mean 5 min. Rejoin mean (300 s) and abrupt
 # departures (no goodbye, detected by heartbeat timeout, as legacy) are not in the paper.
 #   orchflow run experiments/table1/plume_gom_exponential.yaml
-#   orchflow table1 results/table1-plume-gom-exponential
+#   orchflow table1 results/table1-plume-gom-exponential-<timestamp>      (run prints the exact folder)
 name: table1-plume-gom-exponential
 workflow: ../../workflows/plume.yaml
 testbed: ../../configs/testbed_20x20.yaml
