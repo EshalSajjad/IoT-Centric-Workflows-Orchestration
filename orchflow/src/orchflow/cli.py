@@ -68,6 +68,7 @@ def cmd_plugins(_: argparse.Namespace) -> int:
 async def _live_agent(experiment: Path, nodes: str, broker: str, seed: int, run_dir: Path,
                       name: str, duration_s: float | None, ready_timeout_s: float,
                       mobility: bool) -> Path:
+    from orchflow.adversary import attach
     from orchflow.runtime.live.agent import (
         LiveAgent,
         build_registry,
@@ -79,6 +80,9 @@ async def _live_agent(experiment: Path, nodes: str, broker: str, seed: int, run_
 
     exp, wf, testbed = load_inputs(experiment, duration_s=duration_s)
     registry = build_registry(testbed, wf)
+    attack = attach(exp, wf, registry, seed)  # attackers' lies / extra identities first
+    if attack is not None:
+        registry = attack.registry
     transport: Transport
     if broker == "memory":
         transport = LocalBroker().transport()
@@ -89,7 +93,7 @@ async def _live_agent(experiment: Path, nodes: str, broker: str, seed: int, run_
                       nodes=select_nodes(nodes, registry), transport=transport,
                       run_dir=run_dir, seed=seed, name=name,
                       mobility=load_mobility(exp) if mobility else None,
-                      ready_timeout_s=ready_timeout_s)
+                      ready_timeout_s=ready_timeout_s, attack=attack)
     return await agent.run()
 
 

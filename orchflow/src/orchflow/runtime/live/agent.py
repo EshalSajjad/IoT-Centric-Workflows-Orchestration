@@ -36,6 +36,7 @@ from typing import Any
 
 import numpy as np
 
+from orchflow.adversary import Attack, Presence, attach
 from orchflow.core import plugins
 from orchflow.core.events import DeviceJoined, DeviceLeft, RunEnded, RunStarted
 from orchflow.core.interfaces import MobilityModel, NodeLogic, Registry
@@ -139,7 +140,15 @@ class LiveAgent:
         work: WorkRunner | None = None,
         mobility: MobilityModel | None = None,
         ready_timeout_s: float = 60.0,
+        attack: Attack | None = None,
     ) -> None:
+        """``attack``: the experiment's adversary applied to ``registry`` (``attach``), so
+        Sybil / whitewash identities can be in ``nodes``. Applied here if not given."""
+        if attack is None:
+            attack = attach(experiment, workflow, registry, seed)
+        self.attack = attack
+        if attack is not None:
+            registry = attack.registry
         self.experiment, self.workflow, self.registry = experiment, workflow, registry
         self.transport, self.seed, self.name = transport, seed, name
         self.work: WorkRunner = work or SleepWork()
@@ -154,6 +163,8 @@ class LiveAgent:
         self.logic_errors = 0
 
         protocol = plugins.create("orchestration", experiment.orchestration)
+        if attack is not None:
+            protocol = attack.wrap(protocol)
         self.contexts: dict[str, LiveContext] = {}
         for nid in nodes:
             self.contexts[nid] = LiveContext(nid, self._make_logic(protocol, nid), self, seed)
@@ -254,15 +265,21 @@ class LiveAgent:
                 experiment=self.experiment.name, seed=self.seed,
                 orchestration=self.experiment.orchestration.name,
                 duration_s=self.experiment.duration_s))
-        for ctx in self.contexts.values():
-            ctx.alive = True
+        presence = self.attack.presence if self.attack is not None else {}
+        for nid, ctx in self.contexts.items():
+            ctx.alive = presence.get(nid, Presence(0.0)).join_s <= 0
         for nid, ctx in self.contexts.items():
             dev = self._device(nid)
+            if dev is not None and nid in presence:  # the attacker decides when it exists
+                self._tasks.append(asyncio.create_task(
+                    self._presence_loop(ctx, dev, presence[nid])))
+                if not ctx.alive:
+                    continue
             if dev is not None:
                 ctx.emit(DeviceJoined(t=0.0, node=nid, device_id=nid, peer_id=dev.peer_id,
                                       cell_id=dev.cell_id))
             ctx.call(ctx.logic.on_start)
-            if dev is not None and self.mobility is not None:
+            if dev is not None and self.mobility is not None and nid not in presence:
                 self._tasks.append(asyncio.create_task(self._mobility_loop(ctx, dev)))
         pending, self._pending = self._pending, []
         for msg in pending:
@@ -370,6 +387,24 @@ class LiveAgent:
             ctx.emit(DeviceJoined(t=self.now(), node=dev.id, device_id=dev.id,
                                   peer_id=dev.peer_id, cell_id=dev.cell_id))
             ctx.call(ctx.logic.on_start)
+
+    async def _presence_loop(self, ctx: LiveContext, dev: Device, presence: Presence) -> None:
+        """An attacker's identity: joins at join_s (if later than the start) and vanishes
+        for good at leave_s."""
+        if presence.join_s > 0:
+            await asyncio.sleep(presence.join_s)
+            await self._set_available(dev.id, True)
+            ctx.alive = True
+            ctx.emit(DeviceJoined(t=self.now(), node=dev.id, device_id=dev.id,
+                                  peer_id=dev.peer_id, cell_id=dev.cell_id))
+            ctx.call(ctx.logic.on_start)
+        if presence.leave_s is None:
+            return
+        await asyncio.sleep(max(0.0, presence.leave_s - max(presence.join_s, 0.0)))
+        ctx.emit(DeviceLeft(t=self.now(), node=dev.id, device_id=dev.id, graceful=False))
+        ctx.call(ctx.logic.on_depart, False)
+        ctx.shutdown()
+        await self._set_available(dev.id, False)
 
     async def _set_available(self, device_id: str, available: bool) -> None:
         self.registry.set_available(device_id, available)

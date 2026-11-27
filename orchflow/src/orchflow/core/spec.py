@@ -138,6 +138,8 @@ class ExperimentSpec(Spec):
     mobility: PluginRef = PluginRef(name="exponential", params={"mean_residence_s": 300})
     network: PluginRef = PluginRef(name="ideal")  # sim: latency model; live: tc netem profile
     work: PluginRef = PluginRef(name="fixed")  # sim: deploy/execute durations
+    # attackers among the devices (adversary/); None = every device is honest
+    adversary: PluginRef | None = None
     duration_s: float = Field(default=3600, gt=0)
     seeds: list[int] = [0]
     measured_tasks: list[str] | None = None  # None = all tasks count towards metrics

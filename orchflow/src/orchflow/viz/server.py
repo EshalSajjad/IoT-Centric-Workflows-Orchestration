@@ -27,6 +27,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from orchflow.adversary import attach
 from orchflow.core.messages import Message
 from orchflow.runtime.live.agent import (
     LiveAgent,
@@ -135,10 +136,14 @@ async def run_dashboard(experiment: Path, *, broker: str = "memory", port: int =
                         run_dir: Path | None = None, map_provider: str = "google",
                         plume_mode: str = "aloha") -> None:
     exp, wf, testbed = load_inputs(experiment, duration_s=duration_s)
-    registry = build_registry(testbed, wf)
+    attack = attach(exp, wf, build_registry(testbed, wf), seed)
+    registry = build_registry(testbed, wf) if attack is None else attack.registry
     nodes = select_nodes("all", registry)
     heartbeat = float(exp.orchestration.params.get("heartbeat_s", 60.0))
-    state = DashboardState(wf, build_registry(testbed, wf), heartbeat_s=heartbeat,
+    # the dashboard's own copy (it tracks availability itself), with the same attackers
+    shown = attach(exp, wf, build_registry(testbed, wf), seed)
+    state = DashboardState(wf, build_registry(testbed, wf) if shown is None else shown.registry,
+                           heartbeat_s=heartbeat,
                            plume_mode=plume_mode)
     look = {"map_provider": map_provider, "google_key": os.environ.get(KEY_ENV)}
 
@@ -149,7 +154,7 @@ async def run_dashboard(experiment: Path, *, broker: str = "memory", port: int =
         agent = LiveAgent(experiment=exp, workflow=wf, registry=registry, nodes=nodes,
                           transport=hub.transport(), run_dir=run_dir or Path("results/dashboard"),
                           seed=seed, name="all", mobility=load_mobility(exp),
-                          ready_timeout_s=10)
+                          ready_timeout_s=10, attack=attack)
     else:
         host, _, p = broker.partition(":")
         dash = Dashboard(state, MqttTransport(host, int(p or 1883),
