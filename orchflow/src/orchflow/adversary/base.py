@@ -412,7 +412,8 @@ class AttackerLogic:
     def _drop(self, ctx: NodeContext, msg: Message) -> None:
         mode = self.role.drop_mode
         if mode == "fail":
-            reply_to = self.device.peer_id if msg.kind == MsgKind.START_SERVICE else msg.src
+            reply_to = ((msg.payload.get("peer") or self.device.peer_id)
+                        if msg.kind == MsgKind.START_SERVICE else msg.src)
             ctx.send(Message(kind=MsgKind.TASK_RESULT, src=ctx.node_id, dst=reply_to,
                              task_id=msg.task_id, instance=msg.instance,
                              rebind_id=msg.rebind_id,

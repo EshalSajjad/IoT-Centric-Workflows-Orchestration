@@ -107,7 +107,9 @@ class GomCoordinator(CoordinatorBase):
                          payload={"key": key, "device_id": new}, **common))
         ctx.send(Message(kind=MsgKind.DEPLOY, dst=new, payload={"key": key}, **common))
         ctx.send(Message(kind=MsgKind.TASK_ASSIGN, dst=new, payload={"key": key}, **common))
-        ctx.send(Message(kind=MsgKind.START_SERVICE, dst=new, payload={"key": key}, **common))
+        # "peer": who runs the task, so a replacement from another cell answers it
+        ctx.send(Message(kind=MsgKind.START_SERVICE, dst=new,
+                         payload={"key": key, "peer": peer}, **common))
 
     def on_work_done(self, ctx: NodeContext, work_id: str, ok: bool,
                      data: dict[str, Any]) -> None:
@@ -130,7 +132,7 @@ class GomPeer(PeerBase):
         if msg.kind == MsgKind.TASK_ASSIGN and "bindings" in msg.payload:
             for key, dev in msg.payload["bindings"].items():
                 self.bindings[key] = dev
-                if dev is not None:
+                if dev is not None and self.in_cell(ctx, dev):  # others: at first request
                     self.last_seen.setdefault(dev, ctx.now())
         elif msg.kind == MsgKind.REBIND_REPLY and msg.rebind_id in self.rebinds:
             key, new = msg.payload["key"], msg.payload["device_id"]

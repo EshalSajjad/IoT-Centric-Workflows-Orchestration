@@ -61,7 +61,12 @@ class NetContext:
                    artifact: Artifact | None = None, data: dict[str, Any] | None = None) -> None:
         dur = self.net.deploy_s if kind == "deploy" else self.net.execute_s
         self.net.work.append((self.node_id, work_id, kind))
-        self.net.push(self.net.t + dur, "work", self.node_id, (work_id, data or {}))
+        data = dict(data or {})
+        if self.net.outputs and kind == "execute" and self.node_id.startswith("dev-"):
+            # like the live services: a reading, here the device's number
+            v = int(self.node_id[4:])
+            data["output"] = {"value": v, "unit": "u", "reading": f"{v} u"}
+        self.net.push(self.net.t + dur, "work", self.node_id, (work_id, data))
 
     def emit(self, event: Event) -> None:
         self.net.events.append(event)
@@ -70,7 +75,9 @@ class NetContext:
 class Net:
     def __init__(self, protocol: OrchestrationProtocol, registry: Registry,
                  workflow: WorkflowSpec, experiment: ExperimentSpec, *, seed: int = 0,
-                 latency_s: float = 0.01, deploy_s: float = 3.0, execute_s: float = 1.0) -> None:
+                 latency_s: float = 0.01, deploy_s: float = 3.0, execute_s: float = 1.0,
+                 outputs: bool = False) -> None:
+        self.outputs = outputs  # devices' work returns a reading (as in the live runtime)
         self.registry, self.workflow, self.experiment = registry, workflow, experiment
         self.seed, self.latency_s, self.deploy_s, self.execute_s = (
             seed, latency_s, deploy_s, execute_s)

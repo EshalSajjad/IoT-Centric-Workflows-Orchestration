@@ -34,6 +34,8 @@ from orchflow.core.spec import (
 from orchflow.core.testing import CENTER, tiny_experiment
 from orchflow.policies.common import bindable, search_cells, slot_peer
 from orchflow.runtime.sim.env import run_simulation
+from orchflow.services.plume import compute_plume, mean_reading
+from orchflow.viz.state import _reading_text
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -71,11 +73,15 @@ def workflow(monitor_cells: int = 3) -> WorkflowSpec:
     ])
 
 
-def net(mode: str, **params: object) -> Net:
+def net(mode: str, *, wind: int = 3, outputs: bool = False, **params: object) -> Net:
+    """``wind``: wind sensors placed (the workflow binds 3; a 4th is a spare)."""
     wf = workflow()
     ref = PluginRef(name=mode, params=dict(params))
     exp = tiny_experiment(orchestration=ref, binding=PluginRef(name="nearest"))
-    return Net(create("orchestration", ref), build_registry(make_testbed(), wf), wf, exp)
+    tb = make_testbed(placed=[
+        Placement(services=["wind_speed"], sites=[CENTER], count=wind, cells=3),
+        Placement(services=["camera"], sites=[SITE_NE, SITE_SE], count=2, spread_m=10)])
+    return Net(create("orchestration", ref), build_registry(tb, wf), wf, exp, outputs=outputs)
 
 
 def bound(n: Net, service: str) -> list[str]:
@@ -213,6 +219,71 @@ def test_sensors_in_other_cells_are_not_mistaken_for_departures(mode: str) -> No
     n = net(mode, monitor="all")
     n.run(900)
     assert not n.of_type(RebindStarted)
+
+
+@pytest.mark.parametrize("mode", ["gom", "lom"])
+def test_every_sensor_reading_reaches_the_coordinator(mode: str) -> None:
+    """3 wind sensors -> 3 readings (they used to overwrite each other by service name)."""
+    n = net(mode, outputs=True)
+    n.run(200)
+    wind = sorted(int(d[4:]) for d in bound(n, "wind_speed"))
+    results = [m for m in n.sent if m.kind == MsgKind.TASK_RESULT
+               and m.dst == COORDINATOR_ID and m.task_id == "plume"]
+    assert results
+    for m in results:
+        got = sorted(o["value"] for o in m.payload["outputs"]["wind_speed"])
+        assert got == wind
+
+
+def test_the_plume_and_dashboard_average_several_sensors() -> None:
+    def r(v: float) -> dict[str, object]:
+        return {"value": v, "unit": "deg", "reading": f"{v} deg"}
+
+    assert mean_reading([r(350), r(10)], "wind_direction") == pytest.approx(0, abs=1e-9)
+    assert mean_reading([r(4), r(8), r(12)], "wind_speed") == 8
+    assert mean_reading(r(5), "temperature") == 5  # a single output still works
+    assert _reading_text("wind_speed", [r(4), r(8), r(12)]) == "8 deg (mean of 3)"
+    assert _reading_text("wind_speed", [r(4)]) == "4 deg"
+    one = compute_plume({"wind_speed": [r(12)]}, CENTER)
+    avg = compute_plume({"wind_speed": [r(4), r(20)]}, CENTER)  # mean 12 knots
+    assert one == avg
+
+
+@pytest.mark.parametrize(("mode", "cost"), [("gom", 8), ("lom", 6)])
+def test_a_departed_sensor_in_another_cell_is_replaced(mode: str, cost: int) -> None:
+    """monitor: all -- a sensor bound from a neighbouring cell heartbeats to the task's peer
+    too, so its departure is noticed and it is replaced from the same 3 cells."""
+    n = net(mode, wind=4, monitor="all")  # 4 placed, 3 bound: one spare
+    n.run(200)
+    reg = n.registry
+    home = slot_peer(reg, n.workflow.task("plume")).id
+    [gone, *_] = [d for d in bound(n, "wind_speed") if reg.device(d).peer_id != home]
+    n.depart(gone, at=200)
+    n.run(1200)
+    [rb] = [e for e in n.of_type(RebindStarted) if e.service_name == "wind_speed"]
+    assert rb.failed_device_id == gone and rb.node == home
+    [end] = [e for e in n.of_type(RebindEnded) if e.rebind_id == rb.rebind_id]
+    assert end.ok and end.new_device_id not in (None, gone)
+    assert len(n.rebind_messages(rb.rebind_id)) == cost
+    later = [e for e in n.of_type(TaskInstanceEnded) if e.task_id == "plume" and e.t > end.t]
+    assert later and all(e.ok for e in later)  # plume keeps producing results
+
+
+@pytest.mark.parametrize("mode", ["gom", "lom"])
+def test_without_a_spare_sensor_instances_fail_instead_of_hanging(mode: str) -> None:
+    n = net(mode, monitor="all")  # exactly 3 wind sensors, all bound
+    n.run(200)
+    reg = n.registry
+    home = slot_peer(reg, n.workflow.task("plume")).id
+    [gone, *_] = [d for d in bound(n, "wind_speed") if reg.device(d).peer_id != home]
+    n.depart(gone, at=200)
+    n.run(1200)
+    [end] = [e for e in n.of_type(RebindEnded)]
+    assert not end.ok
+    started = {e.instance for e in n.of_type(TaskInstanceStarted) if e.task_id == "plume"}
+    ended = {e.instance: e for e in n.of_type(TaskInstanceEnded) if e.task_id == "plume"}
+    assert len(started - set(ended)) <= 1  # nothing hangs (the last tick may be open)
+    assert any(not e.ok for e in ended.values())
 
 
 def test_placed_devices_never_leave() -> None:

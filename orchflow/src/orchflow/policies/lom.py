@@ -93,7 +93,8 @@ class LomPeer(PeerBase):
         for key, dev in sorted(bound.items()):
             if dev is not None:
                 emit_bound(ctx, key, dev)
-                self.last_seen.setdefault(dev, ctx.now())
+                if self.in_cell(ctx, dev):  # a device of another cell: at first request
+                    self.last_seen.setdefault(dev, ctx.now())
         started = sum(start_deploy(ctx, k, d, rebind_id=None, extra={"task_id": task_id})
                       for k, d in sorted(bound.items()) if d is not None)
         self.setup_left[task_id] = started
@@ -140,7 +141,8 @@ class LomPeer(PeerBase):
                          task_id=task_id, rebind_id=rid, payload={"key": key}))
         self.emit_rebind_ended(ctx, rid, new)
         ctx.send(Message(kind=MsgKind.START_SERVICE, src=ctx.node_id, dst=new,
-                         task_id=task_id, rebind_id=rid, payload={"key": key}))
+                         task_id=task_id, rebind_id=rid,
+                         payload={"key": key, "peer": ctx.node_id}))
 
     def on_work_done(self, ctx: NodeContext, work_id: str, ok: bool,
                      data: dict[str, Any]) -> None:

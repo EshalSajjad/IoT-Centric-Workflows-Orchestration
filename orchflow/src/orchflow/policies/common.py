@@ -236,6 +236,9 @@ class DeviceLogic(_Quiet):
     def __init__(self, device: Device, params: Params) -> None:
         self.device = device
         self.params = params
+        # peers of OTHER cells that use this device (a sensor bound with ``cells > 1``). With
+        # ``monitor: all`` they watch it too, so it heartbeats to them as well as its own.
+        self.watchers: set[str] = set()
 
     def on_start(self, ctx: NodeContext) -> None:
         ctx.send(Message(kind=MsgKind.DEVICE_JOIN, src=ctx.node_id, dst=self.device.peer_id))
@@ -243,16 +246,25 @@ class DeviceLogic(_Quiet):
 
     def on_timer(self, ctx: NodeContext, name: str, data: dict[str, Any]) -> None:
         if name == "heartbeat":  # legacy "I am Alive"
-            ctx.send(Message(kind=MsgKind.HEARTBEAT, src=ctx.node_id, dst=self.device.peer_id))
+            for dst in (self.device.peer_id, *sorted(self.watchers)):
+                ctx.send(Message(kind=MsgKind.HEARTBEAT, src=ctx.node_id, dst=dst))
             ctx.set_timer("heartbeat", self.params.heartbeat_s)
 
     def on_message(self, ctx: NodeContext, msg: Message) -> None:
         if msg.kind in (MsgKind.DATA_REQUEST, MsgKind.TASK_ASSIGN) and msg.instance is not None:
+            self.watched_by(msg.src)
             self._execute(ctx, msg, reply_to=msg.src)
         elif msg.kind == MsgKind.START_SERVICE:  # legacy "Resume Execution"
-            self._execute(ctx, msg, reply_to=self.device.peer_id)
+            # answer the peer that runs the task (in legacy always our own peer)
+            peer = msg.payload.get("peer") or self.device.peer_id
+            self.watched_by(peer)
+            self._execute(ctx, msg, reply_to=peer)
         # DEPLOY / TASK_ASSIGN without instance / DEVICE_LEFT: nothing to do -- the artifact
         # is transferred by the sender's deploy work, and the wiring is the peer's business.
+
+    def watched_by(self, node: str) -> None:
+        if (self.params.monitor == "all" and node not in (self.device.peer_id, COORDINATOR_ID)):
+            self.watchers.add(node)
 
     def _execute(self, ctx: NodeContext, msg: Message, reply_to: str) -> None:
         key = msg.payload["key"]
@@ -273,6 +285,7 @@ class DeviceLogic(_Quiet):
     def on_depart(self, ctx: NodeContext, graceful: bool) -> None:
         # Legacy devices never announce departure; the peer notices the missing heartbeats.
         ctx.cancel_timer("heartbeat")
+        self.watchers.clear()  # whoever used us has replaced us by the time we're back
 
 
 # =========================================================================== peer
@@ -287,8 +300,8 @@ class PeerBase(_Quiet):
         self.bindings: dict[str, str | None] = {}
         # (task_id, instance) -> {binding key: device id we are still waiting for}
         self.pending: dict[tuple[str, int], dict[str, str]] = {}
-        # service name -> device output (live runs: readings, plume...) per waiting instance
-        self.outputs: dict[tuple[str, int], dict[str, Any]] = {}
+        # (task, instance) -> service -> device index n -> output (live runs: readings...)
+        self.outputs: dict[tuple[str, int], dict[str, dict[int, Any]]] = {}
         self.last_seen: dict[str, float] = {}
         self.lost: set[str] = set()
         self.rebinds: dict[str, str] = {}  # rebind_id -> binding key
@@ -333,17 +346,20 @@ class PeerBase(_Quiet):
             self.lost.discard(device_id)
             ctx.registry.set_available(device_id, True)
 
+    def in_cell(self, ctx: NodeContext, device_id: str) -> bool:
+        return ctx.registry.device(device_id).peer_id == self.peer.id
+
     def monitored(self, ctx: NodeContext, key: str) -> bool:
         return is_monitored(self.params, ctx.workflow, key)
 
     def check_devices(self, ctx: NodeContext) -> None:
         """Legacy Mobility_GOM.get_device_status_after_2_mins: a bound device whose last
-        heartbeat is older than the timeout has left. Only this cell's devices heartbeat
-        here, so a device bound from another cell (``cells > 1``) is not watched."""
+        heartbeat is older than the timeout has left. This cell's devices heartbeat here from
+        the start; a device bound from another cell (``cells > 1``) only once we have asked
+        it for something (``run_instance`` starts its clock then, ``DeviceLogic.watchers``)."""
         now = ctx.now()
         watched = sorted({d for k, d in self.bindings.items()
-                          if d is not None and self.monitored(ctx, k)
-                          and ctx.registry.device(d).peer_id == self.peer.id})
+                          if d is not None and self.monitored(ctx, k) and d in self.last_seen})
         for dev in watched:
             if dev in self.lost:
                 continue
@@ -412,6 +428,8 @@ class PeerBase(_Quiet):
         for key, dev in waiting.items():
             if dev in self.lost:
                 continue  # rebind in progress: the replacement's first result will serve it
+            # a device of another cell heartbeats to us from now on (DeviceLogic.watchers)
+            self.last_seen.setdefault(dev, ctx.now())
             req = requirement(task, parse_bkey(key)[2])
             kind = MsgKind.DATA_REQUEST if req.kind == ServiceKind.SENSOR else MsgKind.TASK_ASSIGN
             ctx.send(Message(kind=kind, src=ctx.node_id, dst=dev, task_id=task_id,
@@ -446,7 +464,9 @@ class PeerBase(_Quiet):
             for k in served:
                 del waiting[k]
                 if out is not None and (k == key or not resumed):
-                    self.outputs.setdefault(tk, {})[parse_bkey(k)[2]] = out
+                    _, _, service, n = parse_bkey(k)
+                    # one entry per bound device: 5 wind sensors -> 5 readings
+                    self.outputs.setdefault(tk, {}).setdefault(service, {})[n] = out
             if not waiting:
                 del self.pending[tk]
                 self.report(ctx, tk[0], tk[1], ok=True)
@@ -460,7 +480,9 @@ class PeerBase(_Quiet):
     def report(self, ctx: NodeContext, task_id: str, instance: int, ok: bool) -> None:
         # outputs travel with the result, like legacy's "Task Output is: ..." (the
         # coordinator imposes them on the map); empty in simulation
-        outputs = self.outputs.pop((task_id, instance), {})
+        # {service: [output of device 0, device 1, ...]}
+        outputs = {svc: [by_n[n] for n in sorted(by_n)]
+                   for svc, by_n in self.outputs.pop((task_id, instance), {}).items()}
         ctx.send(Message(kind=MsgKind.TASK_RESULT, src=ctx.node_id, dst=COORDINATOR_ID,
                          task_id=task_id, instance=instance,
                          payload={"ok": ok, "outputs": outputs}))
