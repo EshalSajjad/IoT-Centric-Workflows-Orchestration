@@ -11,7 +11,7 @@ SHARED CONTRACT.
     # anywhere (runtime / CLI)
     policy = create("binding", experiment.binding)   # PluginRef(name="nearest", params={})
 
-Kinds: binding, orchestration, mobility, network, work.
+Kinds: binding, orchestration, mobility, network, work, adversary.
 A future student adds an idea = one new file with @register + one line of YAML.
 """
 
@@ -23,8 +23,9 @@ from typing import Any, Literal, TypeVar
 
 from orchflow.core.spec import PluginRef
 
-PluginKind = Literal["binding", "orchestration", "mobility", "network", "work"]
-PLUGIN_KINDS: tuple[PluginKind, ...] = ("orchestration", "binding", "mobility", "network", "work")
+PluginKind = Literal["binding", "orchestration", "mobility", "network", "work", "adversary"]
+PLUGIN_KINDS: tuple[PluginKind, ...] = ("orchestration", "binding", "mobility", "network", "work",
+                                        "adversary")
 
 # Modules imported on first use so their @register decorators run. Each track appends its
 # own modules here (no contract PR needed for this list -- just add your line).
@@ -38,6 +39,7 @@ _BUILTIN_MODULES: list[str] = [
     "orchflow.runtime.sim.mobility",  # Track 2 (also used by the live runtime)
     "orchflow.runtime.sim.network",
     "orchflow.runtime.sim.work",
+    "orchflow.adversary",  # attackers (consistent, intermittent, strategic, sybil, whitewash)
 ]
 
 _REGISTRY: dict[str, dict[str, Callable[..., Any]]] = {}

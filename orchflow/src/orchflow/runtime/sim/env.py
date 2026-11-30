@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 import simpy
 
+from orchflow.adversary import Attack, Presence, attach
 from orchflow.core import plugins
 from orchflow.core.events import (
     DeviceJoined,
@@ -133,13 +134,18 @@ class SimRunner:
             raise ValueError("SimRunner requires experiment.runtime='sim'")
         self.experiment = experiment
         self.workflow = workflow
-        self.registry = registry
         self.seed = seed
+        # attackers: their lies go into the registry the nodes see, their devices get
+        # attacker logic (adversary/)
+        self.attack: Attack | None = attach(experiment, workflow, registry, seed)
+        self.registry: Registry = registry if self.attack is None else self.attack.registry
         self.env = simpy.Environment()
         self.protocol: OrchestrationProtocol = (
             protocol if protocol is not None
             else plugins.create("orchestration", experiment.orchestration)
         )
+        if self.attack is not None:
+            self.protocol = self.attack.wrap(self.protocol)
         self.network: NetworkModel = plugins.create("network", experiment.network)
         self.work_model: WorkModel = plugins.create("work", experiment.work)
         self.mobility: MobilityModel = plugins.create("mobility", experiment.mobility)
@@ -149,7 +155,7 @@ class SimRunner:
         self._sink: EventSink | None = None
         self.events: list[Event] = []
         self.nodes: dict[str, _NodeState] = {}
-        self.devices = {device.id: device for device in registry.devices()}
+        self.devices = {device.id: device for device in self.registry.devices()}
         self.bus = InMemoryBus(
             self.env, self.network, self._rng("network"), self.emit, self._deliver
         )
@@ -245,22 +251,35 @@ class SimRunner:
                                cell_id=device.cell_id))
         state.logic.on_start(state.context)
 
+    def _depart_device(self, device: Device, graceful: bool) -> None:
+        state = self.nodes[device.id]
+        state.logic.on_depart(state.context, graceful)
+        state.active = False
+        state.lifetime += 1
+        state.timer_versions.clear()
+        state.work_versions.clear()
+        self.registry.set_available(device.id, False)
+        self.emit(DeviceLeft(t=float(self.env.now), node=device.peer_id,
+                             device_id=device.id, graceful=graceful))
+
+    def _scheduled_presence(self, device: Device, presence: Presence):
+        """An attacker's identity: joins / vanishes when the attacker decides, not when the
+        mobility model does."""
+        if presence.join_s > 0:
+            yield self.env.timeout(presence.join_s)
+        self._join_device(device)
+        if presence.leave_s is not None:
+            yield self.env.timeout(max(0.0, presence.leave_s - presence.join_s))
+            self._depart_device(device, graceful=False)
+
     def _device_lifecycle(self, device: Device):
         rng = self._mobility_rngs[device.id]
         while True:
             delay = _valid_delay(self.mobility.residence_time_s(device, rng),
                                  "residence time")
             yield self.env.timeout(delay)
-            state = self.nodes[device.id]
             graceful = self.mobility.is_graceful(device, rng)
-            state.logic.on_depart(state.context, graceful)
-            state.active = False
-            state.lifetime += 1
-            state.timer_versions.clear()
-            state.work_versions.clear()
-            self.registry.set_available(device.id, False)
-            self.emit(DeviceLeft(t=float(self.env.now), node=device.peer_id,
-                                 device_id=device.id, graceful=graceful))
+            self._depart_device(device, graceful)
             rejoin = self.mobility.rejoin_delay_s(device, rng)
             if rejoin is None:
                 return
@@ -293,7 +312,12 @@ class SimRunner:
             for peer in self.registry.peers():
                 state = self.nodes[peer.id]
                 state.logic.on_start(state.context)
+            presence = self.attack.presence if self.attack is not None else {}
             for device in self.devices.values():
+                if device.id in presence:
+                    self.nodes[device.id].active = False  # until the attacker joins it
+                    self.env.process(self._scheduled_presence(device, presence[device.id]))
+                    continue
                 self._join_device(device)
                 if self.enable_mobility:
                     self.env.process(self._device_lifecycle(device))

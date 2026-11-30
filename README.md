@@ -52,6 +52,9 @@ There is one experiment file per Table I column, in `orchflow/experiments/`:
 | Plume modelling | `plume_gom.yaml` | `plume_lom.yaml` |
 | Traffic monitoring | `traffic_gom.yaml` | `traffic_lom.yaml` |
 
+`experiments/table1/` has the same four columns twice: with exponential mobility and with the
+legacy mobility model (`{name: legacy}`), both on the ideal network.
+
 ```
 cd orchflow
 uv run orchflow run experiments/plume_gom.yaml               # 100 seeds x 60 simulated minutes
@@ -111,6 +114,8 @@ The same experiment files run as real processes talking over MQTT.
 | Seeded SimPy runtime, event logs, Table I with confidence intervals | Live "deploy" and "execute" are timed waits, not real file transfers or processes |
 | Live MQTT runtime, Docker Compose, multi-VM driver | Network shaping (`tc netem`) on VMs |
 | CI: lint, types, tests | Calibrating delays and redeploy times against the paper |
+| Live dashboard: workflow monitor, incident map, ALOHA plume (`orchflow dashboard`) | Trust engine and trust-weighted binding |
+| Attackers: consistent, intermittent, strategic, Sybil, whitewash ([`docs/adversary.md`](orchflow/docs/adversary.md)) | Attack sweeps and degradation plots |
 
 ---
 

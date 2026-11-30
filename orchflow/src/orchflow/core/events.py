@@ -10,6 +10,9 @@ runtime (sim + live) : RunStarted, RunEnded, MessageSent (automatically, on ever
 node logic (Track 1) : TaskInstanceStarted, TaskInstanceEnded, DeviceBound,
                        RebindStarted, RebindEnded, DeploymentStarted, DeploymentEnded
                        -- via ctx.emit(...)
+attackers (adversary/): AttackerAssigned, AttackPerformed -- the ground truth of who
+                       attacked and when; honest nodes never see these (metrics and the
+                       trust engine's evaluation only)
 
 Time
 ----
@@ -140,6 +143,29 @@ class DeploymentEnded(_Event):
     rebind_id: str | None = None
 
 
+# ---------------------------------------------------------------- attacks (ground truth)
+
+
+class AttackerAssigned(_Event):
+    """Emitted once by each attacking identity when it first starts."""
+
+    type: Literal["attacker_assigned"] = "attacker_assigned"
+    device_id: str  # the identity (a registry device id)
+    attacker: str  # the physical attacker behind it (== device_id unless sybil / whitewash)
+    attack: str  # adversary plug-in name
+
+
+class AttackPerformed(_Event):
+    """One malicious act: a dropped request, or a service run with the attacker's true
+    (worse than reported) performance."""
+
+    type: Literal["attack_performed"] = "attack_performed"
+    device_id: str
+    action: Literal["drop", "underperform"]
+    task_id: str | None = None
+    instance: int | None = None
+
+
 # ---------------------------------------------------------------- messages
 
 
@@ -167,6 +193,8 @@ Event = Annotated[
     | RebindEnded
     | DeploymentStarted
     | DeploymentEnded
+    | AttackerAssigned
+    | AttackPerformed
     | MessageSent,
     Field(discriminator="type"),
 ]

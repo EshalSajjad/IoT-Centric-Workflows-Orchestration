@@ -1,0 +1,25 @@
+# Example attack experiment: the Table I plume/GOM baseline plus one consistent attacker,
+# placed where nearest binding will pick it. Copy and change `adversary:` for other attacks;
+# every option is documented in docs/adversary.md.
+#
+#   orchflow run experiments/attacks/plume_gom_consistent.yaml --seeds 3
+#   orchflow table1 results/attack-plume-gom-consistent-<timestamp>   (run prints the folder)
+name: attack-plume-gom-consistent
+workflow: ../../workflows/plume.yaml
+testbed: ../../configs/testbed_20x20.yaml
+runtime: sim
+orchestration: {name: gom}
+binding: {name: nearest}
+mobility: {name: exponential, params: {mean_residence_s: 300, mean_rejoin_s: 300, graceful_probability: 0}}
+network: {name: ideal}
+work: {name: fixed}
+duration_s: 3600
+seeds: 100
+output_dir: ../../results
+adversary:
+  name: consistent          # consistent | intermittent | strategic | sybil | whitewash
+  params:
+    count: 1                # or fraction: 0.1
+    placement: near_task    # or random
+    actions: [drop]         # drop and/or falsify
+    drop_mode: vanish       # silent | fail | vanish
