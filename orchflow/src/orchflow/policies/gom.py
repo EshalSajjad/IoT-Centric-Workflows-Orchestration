@@ -40,8 +40,8 @@ from orchflow.policies.common import (
     requirement,
     same_service_devices,
     select_device,
+    slot_peers,
     start_deploy,
-    task_peer,
 )
 
 
@@ -50,21 +50,21 @@ class GomCoordinator(CoordinatorBase):
         super().__init__()
         self.params = params
         self.bindings: dict[str, str | None] = {}
-        self.task_cells: dict[str, str] = {}
         self.setup_left: dict[str, int] = {}  # task -> deployments still running
 
     def on_start(self, ctx: NodeContext) -> None:
         for task in ctx.workflow.topological_order():
-            peer = task_peer(ctx.registry, task)
-            self.task_peers[task.id], self.task_cells[task.id] = peer.id, peer.cell_id
-            bound = bind_task(ctx, self.policy(ctx), task, peer.cell_id)
+            peers = self.task_peers[task.id] = slot_peers(ctx.registry, task)
+            bound = bind_task(ctx, self.policy(ctx), task)
             self.bindings.update(bound)
             for key, dev in sorted(bound.items()):
                 if dev is not None:
                     emit_bound(ctx, key, dev)
-            # communication message: tell the peer which device serves what
-            ctx.send(Message(kind=MsgKind.TASK_ASSIGN, src=ctx.node_id, dst=peer.id,
-                             task_id=task.id, payload={"bindings": bound}))
+            # communication message: tell each peer which device serves what in its slots
+            for peer_id in sorted(set(peers.values())):
+                mine = {k: d for k, d in bound.items() if peers[parse_bkey(k)[1]] == peer_id}
+                ctx.send(Message(kind=MsgKind.TASK_ASSIGN, src=ctx.node_id, dst=peer_id,
+                                 task_id=task.id, payload={"bindings": mine}))
             started = sum(start_deploy(ctx, k, d, rebind_id=None, extra={"task_id": task.id})
                           for k, d in sorted(bound.items()) if d is not None)
             self.setup_left[task.id] = started
@@ -81,11 +81,11 @@ class GomCoordinator(CoordinatorBase):
         """Legacy GOM_Approach.selectAlternateDevice + Workflow_Coordinator_Main:259-350.
         Unlike legacy, the departed device is excluded (legacy could re-pick it)."""
         rid, key, failed = msg.rebind_id or "", msg.payload["key"], msg.payload["device_id"]
-        task_id, _, service, _ = parse_bkey(key)
+        task_id, slot, service, _ = parse_bkey(key)
         task = ctx.workflow.task(task_id)
         exclude = same_service_devices(self.bindings, key) | {failed}
-        new = select_device(ctx, self.policy(ctx), task, requirement(task, service),
-                            self.task_cells[task_id], exclude)
+        new = select_device(ctx, self.policy(ctx), task, slot, requirement(task, service),
+                            exclude)
         if new is None:
             self.bindings[key] = None
             ctx.send(Message(kind=MsgKind.REBIND_REPLY, src=ctx.node_id, dst=msg.src,

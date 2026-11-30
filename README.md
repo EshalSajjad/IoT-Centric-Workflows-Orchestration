@@ -116,6 +116,7 @@ The same experiment files run as real processes talking over MQTT.
 | CI: lint, types, tests | Calibrating delays and redeploy times against the paper |
 | Live dashboard: workflow monitor, incident map, ALOHA plume (`orchflow dashboard`) | Trust engine and trust-weighted binding |
 | Attackers: consistent, intermittent, strategic, Sybil, whitewash ([`docs/adversary.md`](orchflow/docs/adversary.md)) | Attack sweeps and degradation plots |
+| The paper's testbed: 25 plume sensors over 3 cells, 12 cameras at 3 intersections in 3 cells, each slot run by its own cell's peer (`configs/testbed_20x20.yaml`) | Authoring interface (adding devices / services, drawing workflows) |
 
 ---
 

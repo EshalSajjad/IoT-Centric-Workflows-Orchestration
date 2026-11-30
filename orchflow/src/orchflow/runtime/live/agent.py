@@ -279,7 +279,8 @@ class LiveAgent:
                 ctx.emit(DeviceJoined(t=0.0, node=nid, device_id=nid, peer_id=dev.peer_id,
                                       cell_id=dev.cell_id))
             ctx.call(ctx.logic.on_start)
-            if dev is not None and self.mobility is not None and nid not in presence:
+            if (dev is not None and dev.mobile and self.mobility is not None
+                    and nid not in presence):  # placed sensors never leave
                 self._tasks.append(asyncio.create_task(self._mobility_loop(ctx, dev)))
         pending, self._pending = self._pending, []
         for msg in pending:

@@ -15,6 +15,11 @@ Layout
 * ``devices_per_peer`` devices per cell, placed uniformly at random inside the cell.
 * Every device offers every service in ``services_per_device``. This mirrors the legacy
   ``gom.sql``, where each device row offers the full list of IMW services.
+* Except the ``placed`` devices (the paper's sensors and cameras): they sit at their sites,
+  offer only their own services and are not mobile unless the placement says so. They take
+  the first device slots of their cell (``dev-0001``... of that cell), so ids and the number
+  of devices per cell don't change. With no ``placed`` entries the layout is exactly the
+  legacy one, draw for draw.
 * A service's kind / deployable flag / artifact come from the workflow's requirements when a
   workflow is given; otherwise a service defaults to a non-deployable sensor.
 """
@@ -36,7 +41,7 @@ from orchflow.core.models import (
     Service,
     ServiceKind,
 )
-from orchflow.core.spec import ServiceRequirement, TestbedSpec, WorkflowSpec
+from orchflow.core.spec import Placement, ServiceRequirement, TestbedSpec, WorkflowSpec
 
 METRES_PER_DEG_LAT = 111_320.0
 
@@ -142,6 +147,11 @@ def service_catalog(workflow: WorkflowSpec | None) -> dict[str, ServiceRequireme
     return out
 
 
+def nearest_cells(cells: Sequence[Cell], where: Location, n: int = 1) -> list[Cell]:
+    """The ``n`` cells whose centres are nearest ``where`` (ties broken by cell id)."""
+    return sorted(cells, key=lambda c: (c.center.distance_m(where), c.id))[:n]
+
+
 def build_registry(testbed: TestbedSpec, workflow: WorkflowSpec | None = None) -> InMemoryRegistry:
     rng = np.random.default_rng(testbed.registry_seed)
     catalog = service_catalog(workflow)
@@ -153,9 +163,6 @@ def build_registry(testbed: TestbedSpec, workflow: WorkflowSpec | None = None) -
 
     cells: list[Cell] = []
     peers: list[PeerNode] = []
-    devices: list[Device] = []
-    services: list[Service] = []
-    k = 0
     for p in range(testbed.n_peers):
         r, c = divmod(p, cols)
         center = offset(
@@ -167,20 +174,58 @@ def build_registry(testbed: TestbedSpec, workflow: WorkflowSpec | None = None) -
         cells.append(Cell(id=cell_id, center=center, radius_m=testbed.cell_radius_m))
         peers.append(PeerNode(id=peer_id, name=f"peer node {p + 1}", cell_id=cell_id,
                               location=center))
-        for _ in range(testbed.devices_per_peer):
+
+    # placed devices per cell, in placement / site / count order
+    placed: dict[str, list[tuple[Placement, Location]]] = {c.id: [] for c in cells}
+    for pl in testbed.placed:
+        if pl.cells > len(cells):
+            raise ValueError(f"placement {pl.services} wants {pl.cells} cells, testbed has "
+                             f"{len(cells)}")
+        for site in pl.sites:
+            near = nearest_cells(cells, site, pl.cells)
+            for i in range(pl.count):
+                placed[near[i % pl.cells].id].append((pl, site))
+    for cell_id, here in placed.items():
+        if len(here) > testbed.devices_per_peer:
+            raise ValueError(f"{len(here)} placed devices in {cell_id}, but only "
+                             f"{testbed.devices_per_peer} devices per cell")
+
+    devices: list[Device] = []
+    services: list[Service] = []
+    k = 0
+    for cell, peer in zip(cells, peers, strict=True):
+        for j in range(testbed.devices_per_peer):
             k += 1
             dev_id = f"dev-{k:04d}"
-            # uniform in the disc: sqrt for the radius
+            # uniform in the disc: sqrt for the radius (two draws per device, always)
             rad = testbed.cell_radius_m * 0.95 * math.sqrt(rng.random())
             ang = 2 * math.pi * rng.random()
-            devices.append(Device(
-                id=dev_id, name=f"device {k}", peer_id=peer_id, cell_id=cell_id,
-                location=offset(center, rad * math.cos(ang), rad * math.sin(ang)),
-                specs=DeviceSpecs(),
-            ))
-            for name in names:
+            location = offset(cell.center, rad * math.cos(ang), rad * math.sin(ang))
+            offered, mobile = names, True
+            if j < len(placed[cell.id]):
+                pl, site = placed[cell.id][j]
+                offered, mobile = list(dict.fromkeys(pl.services)), pl.mobile
+                if pl.spread_m is not None:
+                    location = _near_site(site, pl.spread_m, cell, rng, dev_id)
+            devices.append(Device(id=dev_id, name=f"device {k}", peer_id=peer.id,
+                                  cell_id=cell.id, location=location, specs=DeviceSpecs(),
+                                  mobile=mobile))
+            for name in offered:
                 services.append(_make_service(dev_id, name, catalog.get(name)))
     return InMemoryRegistry(devices, peers, cells, services)
+
+
+def _near_site(site: Location, spread_m: float, cell: Cell, rng: np.random.Generator,
+               dev_id: str) -> Location:
+    """A point within ``spread_m`` of ``site`` that is also inside ``cell``."""
+    for _ in range(1000):
+        rad = spread_m * math.sqrt(rng.random())
+        ang = 2 * math.pi * rng.random()
+        here = offset(site, rad * math.cos(ang), rad * math.sin(ang))
+        if here.distance_m(cell.center) <= cell.radius_m:
+            return here
+    raise ValueError(f"{dev_id}: no point within {spread_m} m of site ({site.lat}, {site.lon}) "
+                     f"lies in {cell.id}; move the site or raise spread_m")
 
 
 def _make_service(device_id: str, name: str, req: ServiceRequirement | None) -> Service:

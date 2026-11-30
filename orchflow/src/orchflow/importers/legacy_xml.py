@@ -125,6 +125,60 @@ def extract(wf: WorkflowSpec, task_ids: list[str], *, workflow_id: str, name: st
     return WorkflowSpec(id=workflow_id, name=name, tasks=tasks)
 
 
+def apply_layout(wf: WorkflowSpec, *, counts: dict[str, int] | None = None,
+                 cells: dict[str, int] | None = None,
+                 slots: dict[str, list[Location]] | None = None) -> WorkflowSpec:
+    """The paper's deployment, which the legacy XML doesn't describe: how many devices a
+    service needs (``counts``, e.g. 5 wind sensors), how many cells around the task to find
+    them in (``cells``), and one location per parallel slot (``slots``, e.g. the three
+    intersections; sets ``parallel_instances`` to match)."""
+    counts, cells, slots = counts or {}, cells or {}, slots or {}
+    named = {r.service_name for t in wf.tasks for r in t.requirements}
+    unknown = (set(counts) | set(cells)) - named
+    if unknown:
+        raise KeyError(f"no requirement for service(s) {sorted(unknown)} in {wf.id}")
+    missing = set(slots) - {t.id for t in wf.tasks}
+    if missing:
+        raise KeyError(f"no task(s) {sorted(missing)} in workflow {wf.id}")
+    tasks = []
+    for t in wf.tasks:
+        data = t.model_dump()
+        for r in data["requirements"]:
+            r["count"] = counts.get(r["service_name"], r["count"])
+            r["cells"] = cells.get(r["service_name"], r["cells"])
+        if t.id in slots:
+            data["slot_locations"] = [loc.model_dump() for loc in slots[t.id]]
+            data["parallel_instances"] = len(slots[t.id])
+        # validated from scratch (e.g. a deployable service may not span cells)
+        tasks.append(TaskSpec.model_validate(data))
+    return WorkflowSpec(id=wf.id, name=wf.name, tasks=tasks)
+
+
+def _pairs(values: list[str], flag: str) -> dict[str, int]:
+    out = {}
+    for v in values:
+        name, sep, n = v.partition("=")
+        if not sep or not n.isdigit():
+            raise SystemExit(f"{flag} wants SERVICE=N, got {v!r}")
+        out[name] = int(n)
+    return out
+
+
+def _slots(values: list[str]) -> dict[str, list[Location]]:
+    out: dict[str, list[Location]] = {}
+    for v in values:
+        task, sep, where = v.partition("=")
+        lat, sep2, lon = where.partition(",")
+        try:
+            loc = Location(lat=float(lat), lon=float(lon))
+        except ValueError:
+            loc = None
+        if not sep or not sep2 or loc is None:
+            raise SystemExit(f"--slot wants TASK=LAT,LON, got {v!r}")
+        out.setdefault(task, []).append(loc)
+    return out
+
+
 def to_yaml(wf: WorkflowSpec, header: str = "") -> str:
     data = wf.model_dump(mode="json", exclude_defaults=True)
     # requirement defaults (count 1, no radius...) are left out to keep the files readable
@@ -144,6 +198,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--period", type=float, default=None, help="period_s for kept tasks")
     ap.add_argument("--deadline", type=float, default=None, help="deadline_s for kept tasks")
     ap.add_argument("--parallel", type=int, default=1, help="parallel_instances for kept tasks")
+    ap.add_argument("--count", action="append", default=[], metavar="SERVICE=N",
+                    help="bind N devices for this service (repeatable)")
+    ap.add_argument("--cells", action="append", default=[], metavar="SERVICE=N",
+                    help="look for this service in the N cells nearest the task (repeatable)")
+    ap.add_argument("--slot", action="append", default=[], metavar="TASK=LAT,LON",
+                    help="add a parallel slot of TASK at this location (repeatable; sets the "
+                         "task's parallel_instances to the number of slots)")
     args = ap.parse_args(argv)
 
     wf = parse_legacy_workflow(args.xml)
@@ -152,12 +213,15 @@ def main(argv: list[str] | None = None) -> int:
         wf = extract(wf, args.task or [t.id for t in wf.tasks], workflow_id=wid,
                      name=args.name or wid, period_s=args.period, deadline_s=args.deadline,
                      parallel_instances=args.parallel)
+    if args.count or args.cells or args.slot:
+        wf = apply_layout(wf, counts=_pairs(args.count, "--count"),
+                          cells=_pairs(args.cells, "--cells"), slots=_slots(args.slot))
     cmd = shlex.join(["python", "-m", "orchflow.importers.legacy_xml",
                       *(sys.argv[1:] if argv is None else argv)])
     out = to_yaml(wf, header=f"# GENERATED from the legacy workflow XML -- do not edit by hand.\n"
                              f"# {cmd}\n")
     if args.output:
-        args.output.write_text(out, encoding="utf-8")
+        args.output.write_text(out, encoding="utf-8", newline="\n")  # LF on Windows too
     else:
         sys.stdout.write(out)
     return 0

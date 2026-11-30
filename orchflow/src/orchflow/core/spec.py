@@ -33,9 +33,20 @@ class ServiceRequirement(Spec):
     deployable: bool = False
     count: int = Field(default=1, ge=1)  # how many devices must be bound for this service
     radius_m: float | None = None  # search radius around the task location; None = whole cell
+    # search the N cells nearest the slot's location (1 = only the cell of the peer running
+    # the slot, as legacy). The paper's 25 plume sensors span 3 cells.
+    cells: int = Field(default=1, ge=1)
     min_ram_gb: float = 0.0
     min_storage_gb: float = 0.0
     artifact: str | None = None  # artifact name, required iff deployable
+
+    @model_validator(mode="after")
+    def _deployable_stays_home(self) -> ServiceRequirement:
+        # a peer only hears the heartbeats of its own cell's devices, so it can only watch
+        # (and redeploy) a deployed service that runs in its own cell
+        if self.deployable and self.cells > 1:
+            raise ValueError(f"{self.service_name}: a deployable service must use cells: 1")
+        return self
 
 
 class TaskSpec(Spec):
@@ -47,6 +58,19 @@ class TaskSpec(Spec):
     period_s: float | None = Field(default=None, gt=0)  # None = runs once
     deadline_s: float | None = Field(default=None, gt=0)  # relative to instance start
     parallel_instances: int = Field(default=1, ge=1)  # e.g. 3 intersections for traffic
+    # one location per parallel instance (e.g. each intersection); each slot then runs on
+    # the peer of the cell nearest its own location. None = every slot at ``location``.
+    slot_locations: list[Location] | None = None
+
+    @model_validator(mode="after")
+    def _check_slots(self) -> TaskSpec:
+        if self.slot_locations is not None and len(self.slot_locations) != self.parallel_instances:
+            raise ValueError(f"task {self.id}: {len(self.slot_locations)} slot_locations for "
+                             f"{self.parallel_instances} parallel_instances")
+        return self
+
+    def slot_location(self, slot: int) -> Location:
+        return self.slot_locations[slot] if self.slot_locations else self.location
 
 
 class WorkflowSpec(Spec):
@@ -97,6 +121,21 @@ class WorkflowSpec(Spec):
 # --------------------------------------------------------------------------- testbed
 
 
+class Placement(Spec):
+    """Devices the experimenter puts at known sites (sensors, cameras) instead of at random.
+
+    Each device offers exactly ``services``. For every site, ``count`` devices are spread
+    round-robin over the ``cells`` cells nearest the site; inside its cell a device sits
+    within ``spread_m`` of the site, or anywhere in the cell if ``spread_m`` is None."""
+
+    services: list[str] = Field(min_length=1)
+    sites: list[Location] = Field(min_length=1)
+    count: int = Field(default=1, ge=1)  # devices per site
+    cells: int = Field(default=1, ge=1)
+    spread_m: float | None = Field(default=None, gt=0)
+    mobile: bool = False  # fixed infrastructure by default: never leaves
+
+
 class TestbedSpec(Spec):
     """Shape of the testbed. The registry (devices, services, cells) is GENERATED from this
     with a seed, instead of shipping a database dump."""
@@ -108,7 +147,11 @@ class TestbedSpec(Spec):
     devices_per_peer: int = Field(ge=1)
     area_center: Location
     cell_radius_m: float = Field(default=100.0, gt=0)
-    services_per_device: list[str] = []  # service names devices may offer; generator decides
+    # what every device NOT in ``placed`` offers (legacy gom.sql: every service on every device)
+    services_per_device: list[str] = []
+    # devices at known sites, each with its own services; they take the first device slots
+    # of their cell, so every cell still has ``devices_per_peer`` devices
+    placed: list[Placement] = []
     registry_seed: int = 0  # seed for the GENERATED layout (independent of run seeds)
 
 

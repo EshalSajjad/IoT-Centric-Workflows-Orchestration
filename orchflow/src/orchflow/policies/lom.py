@@ -1,7 +1,8 @@
 """``orchestration: {name: lom}`` -- Local Orchestration Mode (Track 1).
 
-The coordinator delegates each task to the peer of the task's cell; that peer picks the
-devices and runs redeployments itself, using only its own cell. Port of legacy
+The coordinator delegates each task to the peer of the task's cell (with ``slot_locations``,
+each slot to the peer of its own cell); that peer picks the devices and runs redeployments
+itself, in its own cell (or the ``cells`` nearest cells a requirement asks for). Port of legacy
 LOM_Approach.java and peer-node Mobility_LOM.java / xml_task_parser.java.
 
 Redeployment (docs/protocol.md has the full table with legacy file:line references):
@@ -41,22 +42,32 @@ from orchflow.policies.common import (
     requirement,
     same_service_devices,
     select_device,
+    slot_peers,
     start_deploy,
-    task_peer,
 )
 
 
 class LomCoordinator(CoordinatorBase):
+    def __init__(self) -> None:
+        super().__init__()
+        self.unacked: dict[str, set[str]] = {}  # task -> peers that haven't bound yet
+
     def on_start(self, ctx: NodeContext) -> None:
         for task in ctx.workflow.topological_order():
-            peer = task_peer(ctx.registry, task)
-            self.task_peers[task.id] = peer.id
-            ctx.send(Message(kind=MsgKind.TASK_DELEGATE, src=ctx.node_id, dst=peer.id,
-                             task_id=task.id))
+            peers = self.task_peers[task.id] = slot_peers(ctx.registry, task)
+            self.unacked[task.id] = set(peers.values())
+            # each slot goes to the peer of its own cell (one per intersection for traffic)
+            for peer_id in sorted(set(peers.values())):
+                slots = [s for s, p in sorted(peers.items()) if p == peer_id]
+                ctx.send(Message(kind=MsgKind.TASK_DELEGATE, src=ctx.node_id, dst=peer_id,
+                                 task_id=task.id, payload={"slots": slots}))
 
     def on_message(self, ctx: NodeContext, msg: Message) -> None:
         if msg.kind == MsgKind.BIND_ACK and msg.task_id is not None:
-            self.mark_ready(ctx, msg.task_id)
+            waiting = self.unacked.get(msg.task_id, set())
+            waiting.discard(msg.src)
+            if not waiting:
+                self.mark_ready(ctx, msg.task_id)
         else:
             super().on_message(ctx, msg)
 
@@ -68,15 +79,16 @@ class LomPeer(PeerBase):
 
     def on_message(self, ctx: NodeContext, msg: Message) -> None:
         if msg.kind == MsgKind.TASK_DELEGATE and msg.task_id is not None:
-            self.setup_task(ctx, msg.task_id)
+            self.setup_task(ctx, msg.task_id, msg.payload.get("slots"))
         else:
             super().on_message(ctx, msg)
 
-    def setup_task(self, ctx: NodeContext, task_id: str) -> None:
+    def setup_task(self, ctx: NodeContext, task_id: str, slots: list[int] | None = None) -> None:
         """Legacy LOM: the peer parses the delegated workflow and searches its own registry
-        (xml_task_parser.Database_Search / Device_Search)."""
+        (xml_task_parser.Database_Search / Device_Search). ``slots``: the task's parallel
+        instances this peer runs (default all)."""
         task = ctx.workflow.task(task_id)
-        bound = bind_task(ctx, self.policy(ctx), task, self.peer.cell_id)
+        bound = bind_task(ctx, self.policy(ctx), task, slots)
         self.bindings.update(bound)
         for key, dev in sorted(bound.items()):
             if dev is not None:
@@ -109,8 +121,9 @@ class LomPeer(PeerBase):
 
         task = ctx.workflow.task(task_id)
         exclude = same_service_devices(self.bindings, key) | {failed}
-        new = select_device(ctx, self.policy(ctx), task, requirement(task, service),
-                            self.peer.cell_id, exclude)
+        # a watched (deployable) service always uses cells: 1, i.e. this peer's own cell
+        new = select_device(ctx, self.policy(ctx), task, parse_bkey(key)[1],
+                            requirement(task, service), exclude)
         if new is None:
             self.rebinds.pop(rid)
             self.emit_rebind_ended(ctx, rid, None)

@@ -45,7 +45,8 @@ def run(adversary: dict[str, Any] | None, seed: int = 0, duration_s: float = 180
     return events, compute_metrics(events, e.measured_tasks)
 
 
-NEAR = {"count": 1, "placement": "near_task"}
+# the device running the deployed service (the nearest devices are fixed sensors)
+NEAR = {"count": 1, "placement": "near_task", "services": ["plume_service"]}
 
 
 # ------------------------------------------------------------------ config and plug-ins
@@ -90,8 +91,10 @@ def test_choose_attackers() -> None:
     near = attach(exp({"name": "consistent", "params": NEAR}), WF, reg, 0)
     assert near is not None
     target = WF.tasks[0].location
-    nearest = min(reg.devices(), key=lambda d: (d.location.distance_m(target), d.id))
-    assert near.attackers() == [nearest.id]
+    serving = [d for d in reg.devices()
+               if any(s.name == "plume_service" for s in reg.services_of(d.id))]
+    nearest = min(serving, key=lambda d: (d.location.distance_m(target), d.id))
+    assert near.attackers() == [nearest.id]  # nearest among devices offering the service
     a = attach(exp({"name": "consistent", "params": {"fraction": 0.1}}), WF, reg, 0)
     b = attach(exp({"name": "consistent", "params": {"fraction": 0.1}}), WF, reg, 0)
     c = attach(exp({"name": "consistent", "params": {"fraction": 0.1}}), WF, reg, 1)

@@ -16,6 +16,7 @@ requirement with ``count > 1``. Keys travel in message payloads, so they must be
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -87,12 +88,34 @@ def service_on(registry: Registry, device_id: str, name: str) -> Service | None:
     return next((s for s in registry.services_of(device_id) if s.name == name), None)
 
 
-def task_peer(registry: Registry, task: TaskSpec) -> PeerNode:
-    """The peer whose cell centre is nearest the task location (legacy
-    xml_task_parser.Peer_Node_Search; the shipped code hardcoded peer 1 instead)."""
+def slot_peer(registry: Registry, task: TaskSpec, slot: int = 0) -> PeerNode:
+    """The peer whose cell centre is nearest the slot's location (legacy
+    xml_task_parser.Peer_Node_Search; the shipped code hardcoded peer 1 instead). Without
+    ``slot_locations`` every slot is at the task location, so one peer runs them all."""
     centers = {c.id: c.center for c in registry.cells()}
-    return min(registry.peers(),
-               key=lambda p: (centers[p.cell_id].distance_m(task.location), p.id))
+    where = task.slot_location(slot)
+    return min(registry.peers(), key=lambda p: (centers[p.cell_id].distance_m(where), p.id))
+
+
+def task_peer(registry: Registry, task: TaskSpec) -> PeerNode:
+    """The peer of the task's location (slot 0)."""
+    return slot_peer(registry, task, 0)
+
+
+def slot_peers(registry: Registry, task: TaskSpec) -> dict[int, str]:
+    """slot -> id of the peer that runs it."""
+    return {s: slot_peer(registry, task, s).id for s in range(task.parallel_instances)}
+
+
+def search_cells(registry: Registry, task: TaskSpec, slot: int,
+                 req: ServiceRequirement) -> list[str]:
+    """Cells to look in for ``req`` of ``slot``: the ``req.cells`` cells nearest the slot's
+    location. The first is the cell of the peer running the slot (same tie-break)."""
+    peer_cells = {p.cell_id: p.id for p in registry.peers()}
+    where = task.slot_location(slot)
+    order = sorted(registry.cells(),
+                   key=lambda c: (c.center.distance_m(where), peer_cells.get(c.id, c.id)))
+    return [c.id for c in order[:req.cells]]
 
 
 def bindable(req: ServiceRequirement) -> bool:
@@ -101,26 +124,33 @@ def bindable(req: ServiceRequirement) -> bool:
     return req.kind != ServiceKind.CLOUD
 
 
-def select_device(ctx: NodeContext, policy: BindingPolicy, task: TaskSpec,
-                  req: ServiceRequirement, cell_id: str, exclude: set[str]) -> Device | None:
-    cands = ctx.registry.candidates(req, task.location, cell_id=cell_id,
-                                    exclude=frozenset(exclude))
-    return policy.select(req, cands, task.location, ctx.registry, ctx.rng)
+def select_device(ctx: NodeContext, policy: BindingPolicy, task: TaskSpec, slot: int,
+                  req: ServiceRequirement, exclude: set[str]) -> Device | None:
+    near = task.slot_location(slot)
+    cells = search_cells(ctx.registry, task, slot, req)
+    if len(cells) == 1:
+        cands = ctx.registry.candidates(req, near, cell_id=cells[0], exclude=frozenset(exclude))
+    else:
+        inside = set(cells)
+        cands = [d for d in ctx.registry.candidates(req, near, exclude=frozenset(exclude))
+                 if d.cell_id in inside]
+    return policy.select(req, cands, near, ctx.registry, ctx.rng)
 
 
 def bind_task(ctx: NodeContext, policy: BindingPolicy, task: TaskSpec,
-              cell_id: str) -> dict[str, str | None]:
-    """Initial binding of every (slot, requirement, n) of ``task`` inside ``cell_id``.
-    A device is never bound twice to the same service of the same task."""
+              slots: Iterable[int] | None = None) -> dict[str, str | None]:
+    """Initial binding of every (slot, requirement, n) of ``task`` (only ``slots`` if given),
+    each slot around its own location. A device is never bound twice to the same service
+    of the same task."""
     out: dict[str, str | None] = {}
     taken: dict[str, set[str]] = {}
-    for slot in range(task.parallel_instances):
+    for slot in (range(task.parallel_instances) if slots is None else slots):
         for req in task.requirements:
             if not bindable(req):
                 continue
             used = taken.setdefault(req.service_name, set())
             for n in range(req.count):
-                dev = select_device(ctx, policy, task, req, cell_id, used)
+                dev = select_device(ctx, policy, task, slot, req, used)
                 out[bkey(task.id, slot, req.service_name, n)] = dev.id if dev else None
                 if dev is not None:
                     used.add(dev.id)
@@ -308,10 +338,12 @@ class PeerBase(_Quiet):
 
     def check_devices(self, ctx: NodeContext) -> None:
         """Legacy Mobility_GOM.get_device_status_after_2_mins: a bound device whose last
-        heartbeat is older than the timeout has left."""
+        heartbeat is older than the timeout has left. Only this cell's devices heartbeat
+        here, so a device bound from another cell (``cells > 1``) is not watched."""
         now = ctx.now()
         watched = sorted({d for k, d in self.bindings.items()
-                          if d is not None and self.monitored(ctx, k)})
+                          if d is not None and self.monitored(ctx, k)
+                          and ctx.registry.device(d).peer_id == self.peer.id})
         for dev in watched:
             if dev in self.lost:
                 continue
@@ -442,7 +474,7 @@ class CoordinatorBase(_Quiet):
     have completed at least one instance (legacy Workflow_Coordinator_Main task loop)."""
 
     def __init__(self) -> None:
-        self.task_peers: dict[str, str] = {}
+        self.task_peers: dict[str, dict[int, str]] = {}  # task -> slot -> peer running it
         self.ready: set[str] = set()
         self.started: set[str] = set()
         self.completed: set[str] = set()
@@ -476,7 +508,7 @@ class CoordinatorBase(_Quiet):
             ctx.emit(TaskInstanceStarted(t=ctx.now(), node=ctx.node_id, task_id=task.id,
                                          instance=n, deadline_at=deadline))
             ctx.send(Message(kind=MsgKind.TASK_ASSIGN, src=ctx.node_id,
-                             dst=self.task_peers[task.id], task_id=task.id, instance=n,
+                             dst=self.task_peers[task.id][slot], task_id=task.id, instance=n,
                              payload={"slot": slot}))
         if task.period_s is not None:
             ctx.set_timer(name, task.period_s, data)
