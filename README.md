@@ -45,21 +45,21 @@ pip install -e ".[sim,live,analysis,dev]"
 
 ## Reproduce Table I (simulation)
 
-There is one experiment file per Table I column, in `orchflow/experiments/`:
+There is one experiment file per Table I column in `orchflow/experiments/table1/`, each in two
+versions: `_exponential` (the paper's 5-minute exponential mobility) and `_legacy` (the
+mobility rule in the legacy code). All run on the paper's testbed
+(`configs/testbed_20x20.yaml`) and the ideal network.
 
 | | GOM | LOM |
 |---|---|---|
-| Plume modelling | `plume_gom.yaml` | `plume_lom.yaml` |
-| Traffic monitoring | `traffic_gom.yaml` | `traffic_lom.yaml` |
-
-`experiments/table1/` has the same four columns twice: with exponential mobility and with the
-legacy mobility model (`{name: legacy}`), both on the ideal network.
+| Plume modelling | `plume_gom_exponential.yaml` | `plume_lom_exponential.yaml` |
+| Traffic monitoring | `traffic_gom_exponential.yaml` | `traffic_lom_exponential.yaml` |
 
 ```
 cd orchflow
-uv run orchflow run experiments/plume_gom.yaml               # 100 seeds x 60 simulated minutes
-uv run orchflow run experiments/plume_gom.yaml --seeds 5     # quicker
-uv run orchflow table1 results/plume-gom-<timestamp>         # mean and 95% CI across seeds
+uv run orchflow run experiments/table1/plume_gom_exponential.yaml            # 100 seeds x 60 min
+uv run orchflow run experiments/table1/plume_gom_exponential.yaml --seeds 5  # quicker
+uv run orchflow table1 results/table1-plume-gom-exponential-<timestamp>      # mean and 95% CI
 ```
 
 - **Speed:** one seed takes a couple of seconds.

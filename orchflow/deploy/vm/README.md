@@ -73,7 +73,7 @@ To bootstrap a single VM by hand: `sudo RUN_BROKER=1 bash bootstrap.sh`. The top
 ## 3. Check
 
 ```
-uv run python deploy/vm/orchflow_vm.py check -i deploy/vm/inventory.yaml experiments/plume_gom.yaml
+uv run python deploy/vm/orchflow_vm.py check -i deploy/vm/inventory.yaml experiments/table1/plume_gom_exponential.yaml
 ```
 
 For each VM this checks SSH, the image, the commit it is on, and whether it can reach the
@@ -91,13 +91,13 @@ commit or branch.
 
 Smoke test first: 2 minutes, devices never leave.
 ```
-uv run python deploy/vm/orchflow_vm.py run -i deploy/vm/inventory.yaml experiments/plume_gom.yaml --seeds 1 --duration 120 --no-mobility
+uv run python deploy/vm/orchflow_vm.py run -i deploy/vm/inventory.yaml experiments/table1/plume_gom_exponential.yaml --seeds 1 --duration 120 --no-mobility
 ```
 
 Full runs, 60 minutes per seed:
 ```
-uv run python deploy/vm/orchflow_vm.py run -i deploy/vm/inventory.yaml experiments/plume_gom.yaml --seeds 3
-uv run python deploy/vm/orchflow_vm.py run -i deploy/vm/inventory.yaml experiments/plume_lom.yaml --seeds 3
+uv run python deploy/vm/orchflow_vm.py run -i deploy/vm/inventory.yaml experiments/table1/plume_gom_exponential.yaml --seeds 3
+uv run python deploy/vm/orchflow_vm.py run -i deploy/vm/inventory.yaml experiments/table1/plume_lom_exponential.yaml --seeds 3
 ```
 
 For each seed, `run` does this:

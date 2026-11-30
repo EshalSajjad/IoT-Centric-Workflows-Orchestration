@@ -14,7 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 VM = ROOT / "deploy" / "vm"
-EXPERIMENT = ROOT / "experiments" / "plume_gom.yaml"
+EXPERIMENT = ROOT / "experiments" / "table1" / "plume_gom_exponential.yaml"
 
 
 def _load():
@@ -74,7 +74,8 @@ def test_inventory_needs_a_broker(tmp_path: Path) -> None:
 def test_agent_command() -> None:
     inv = vm.load_inventory(VM / "inventory.example.yaml")
     host = vm.Host(name="orchflow-vm-2", nodes="peer-01,devices@peer-01", cpus=1.5)
-    cmd = vm.agent_command(inv, host, "experiments/plume_gom.yaml", seed=4,
+    exp = "experiments/table1/plume_gom_exponential.yaml"
+    cmd = vm.agent_command(inv, host, exp, seed=4,
                            run_dir="plume-gom-live-x/seed-004", duration=120.0,
                            ready_timeout=90.0, no_mobility=False)
     assert "docker run -d --name orchflow-agent --network host" in cmd
@@ -85,7 +86,7 @@ def test_agent_command() -> None:
     assert "--no-mobility" not in cmd
     # the broker's own VM reaches it over loopback
     broker_host = vm.Host(name="orchflow-vm-1", nodes="coord", run_broker=True)
-    cmd = vm.agent_command(inv, broker_host, "experiments/plume_gom.yaml", seed=0,
+    cmd = vm.agent_command(inv, broker_host, exp, seed=0,
                            run_dir="x/seed-000", duration=None, ready_timeout=90.0,
                            no_mobility=True)
     assert "--broker 127.0.0.1:1883" in cmd and "--no-mobility" in cmd
