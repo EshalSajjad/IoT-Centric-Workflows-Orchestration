@@ -147,10 +147,11 @@ class TestbedSpec(Spec):
     devices_per_peer: int = Field(ge=1)
     area_center: Location
     cell_radius_m: float = Field(default=100.0, gt=0)
-    # what every device NOT in ``placed`` offers (legacy gom.sql: every service on every device)
+    # what each of the ``devices_per_peer`` ordinary devices offers (legacy gom.sql: every
+    # service on every device)
     services_per_device: list[str] = []
-    # devices at known sites, each with its own services; they take the first device slots
-    # of their cell, so every cell still has ``devices_per_peer`` devices
+    # extra devices at known sites (sensors, cameras), each with its own services, on top of
+    # the ``devices_per_peer`` ordinary ones (so they don't shrink the pool of replacements)
     placed: list[Placement] = []
     registry_seed: int = 0  # seed for the GENERATED layout (independent of run seeds)
 

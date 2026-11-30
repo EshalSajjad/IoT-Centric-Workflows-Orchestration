@@ -95,9 +95,13 @@ def bound(n: Net, service: str) -> list[str]:
 def test_placed_devices_offer_only_their_services_and_do_not_move() -> None:
     reg = build_registry(make_testbed())
     devs = reg.devices()
-    assert [d.id for d in devs] == [f"dev-{k:04d}" for k in range(1, 21)]
-    assert Counter(d.cell_id for d in devs) == dict.fromkeys(
-        ["cell-01", "cell-02", "cell-03", "cell-04"], 5)  # still 5 per cell
+    # 4 cells x 5 ordinary devices, then the 3 + 4 placed ones as extra ids
+    assert [d.id for d in devs] == [f"dev-{k:04d}" for k in range(1, 28)]
+    ordinary = devs[:20]
+    assert Counter(d.cell_id for d in ordinary) == dict.fromkeys(
+        ["cell-01", "cell-02", "cell-03", "cell-04"], 5)  # placing devices takes none away
+    plain = build_registry(make_testbed(placed=[]))
+    assert [(d.id, d.location) for d in ordinary] == [(d.id, d.location) for d in plain.devices()]
 
     def offering(name: str) -> list[str]:
         return [d.id for d in devs if [s.name for s in reg.services_of(d.id)] == [name]]
@@ -116,14 +120,10 @@ def test_placed_devices_offer_only_their_services_and_do_not_move() -> None:
             assert d.mobile
             assert {s.name for s in reg.services_of(d.id)} == {"plume_service",
                                                                "traffic_flow_service"}
-    # placed devices take the first slots of their cell
-    assert reg.device("dev-0006").id in placed  # first device of cell-02
+    assert placed == {d.id for d in devs[20:]}
 
 
 def test_placement_is_validated() -> None:
-    too_many = Placement(services=["x"], sites=[CENTER], count=6)
-    with pytest.raises(ValueError, match="only 5 devices per cell"):
-        build_registry(make_testbed(placed=[too_many]))
     far = Placement(services=["x"], sites=[offset(CENTER, 2000, 0)], spread_m=5)
     with pytest.raises(ValueError, match="no point within"):
         build_registry(make_testbed(placed=[far]))
@@ -269,21 +269,27 @@ def test_a_departed_sensor_in_another_cell_is_replaced(mode: str, cost: int) -> 
     assert later and all(e.ok for e in later)  # plume keeps producing results
 
 
-@pytest.mark.parametrize("mode", ["gom", "lom"])
-def test_without_a_spare_sensor_instances_fail_instead_of_hanging(mode: str) -> None:
+@pytest.mark.parametrize(("mode", "cost"), [("gom", 8), ("lom", 6)])
+def test_without_a_spare_the_sensor_is_taken_back_when_it_returns(mode: str, cost: int) -> None:
+    """No other wind sensor is free: the redeployment waits, and the next retry after the
+    sensor is back picks it again; plume then carries on."""
     n = net(mode, monitor="all")  # exactly 3 wind sensors, all bound
     n.run(200)
     reg = n.registry
     home = slot_peer(reg, n.workflow.task("plume")).id
     [gone, *_] = [d for d in bound(n, "wind_speed") if reg.device(d).peer_id != home]
-    n.depart(gone, at=200)
-    n.run(1200)
-    [end] = [e for e in n.of_type(RebindEnded)]
-    assert not end.ok
+    n.depart(gone, at=200, unavailable=True)
+    n.rejoin(gone, at=700)
+    n.run(2400)
+    [rb] = n.of_type(RebindStarted)
+    [end] = n.of_type(RebindEnded)
+    assert end.ok and end.new_device_id == gone and end.t > 700
+    assert len(n.rebind_messages(rb.rebind_id)) == cost
+    later = [e for e in n.of_type(TaskInstanceEnded) if e.task_id == "plume" and e.t > end.t]
+    assert len(later) >= 10 and all(e.ok for e in later)
     started = {e.instance for e in n.of_type(TaskInstanceStarted) if e.task_id == "plume"}
-    ended = {e.instance: e for e in n.of_type(TaskInstanceEnded) if e.task_id == "plume"}
-    assert len(started - set(ended)) <= 1  # nothing hangs (the last tick may be open)
-    assert any(not e.ok for e in ended.values())
+    ended = {e.instance for e in n.of_type(TaskInstanceEnded) if e.task_id == "plume"}
+    assert len(started - ended) <= 1  # every waiting instance finished (last tick may be open)
 
 
 def test_placed_devices_never_leave() -> None:

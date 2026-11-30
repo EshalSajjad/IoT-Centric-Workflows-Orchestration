@@ -106,13 +106,23 @@ class Net:
     def push(self, t: float, kind: str, node: str, item: Any) -> None:
         heapq.heappush(self._q, (t, self.next_seq(), kind, node, item))
 
-    def depart(self, device_id: str, at: float) -> None:
-        self.push(at, "depart", device_id, None)
+    def depart(self, device_id: str, at: float, *, unavailable: bool = False) -> None:
+        """``unavailable``: also take it out of the registry at once, as the sim runtime
+        does (by default only the peer's own detection does that)."""
+        self.push(at, "depart", device_id, unavailable)
+
+    def rejoin(self, device_id: str, at: float) -> None:
+        self.push(at, "rejoin", device_id, None)
 
     def run(self, until: float) -> None:
         while self._q and self._q[0][0] <= until:
             t, _, kind, node, item = heapq.heappop(self._q)
             self.t = t
+            if kind == "rejoin" and node in self.gone:  # back, like the sim runtime's rejoin
+                self.gone.discard(node)
+                self.registry.set_available(node, True)
+                self.logic[node].on_start(self.ctx[node])
+                continue
             if node in self.gone:
                 continue
             logic, ctx = self.logic.get(node), self.ctx.get(node)
@@ -130,6 +140,8 @@ class Net:
                 logic.on_work_done(ctx, work_id, True, data)
             elif kind == "depart":
                 self.gone.add(node)
+                if item:
+                    self.registry.set_available(node, False)
                 self.events.append(DeviceLeft(t=t, node=node, device_id=node, graceful=False))
                 logic.on_depart(ctx, False)
         self.t = until

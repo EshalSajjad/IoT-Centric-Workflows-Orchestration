@@ -52,7 +52,7 @@ def test_example_inventory_covers_paper_testbed() -> None:
     assert problems == []
     assert placement["coord"] == "orchflow-vm-1"
     assert placement["peer-20"] == "orchflow-vm-3"
-    assert len(placement) == 1 + 20 + 400
+    assert len(placement) == 1 + 20 + 400 + 37  # + placed sensors and cameras
 
 
 def test_node_split_reports_gaps_and_overlaps(tmp_path: Path) -> None:

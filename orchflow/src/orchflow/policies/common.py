@@ -441,6 +441,8 @@ class PeerBase(_Quiet):
 
     def on_device_result(self, ctx: NodeContext, msg: Message) -> None:
         key, dev, ok = msg.payload["key"], msg.src, bool(msg.payload.get("ok", True))
+        if dev in self.lost:  # it answered, so it is back (e.g. re-picked after a wait)
+            self.seen(ctx, dev)
         if msg.rebind_id in self.rebinds and self.bindings.get(key) != dev:
             self.take_over(ctx, key, dev)
         inst = msg.instance

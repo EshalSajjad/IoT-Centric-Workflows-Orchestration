@@ -76,6 +76,7 @@ class LomPeer(PeerBase):
     def __init__(self, peer: PeerNode, params: Any) -> None:
         super().__init__(peer, params)
         self.setup_left: dict[str, int] = {}
+        self.waiting_rebinds: dict[str, tuple[str, str]] = {}  # rid -> (key, departed device)
 
     def on_message(self, ctx: NodeContext, msg: Message) -> None:
         if msg.kind == MsgKind.TASK_DELEGATE and msg.task_id is not None:
@@ -119,17 +120,30 @@ class LomPeer(PeerBase):
                          payload={"key": key}, **common))
         ctx.send(Message(kind=MsgKind.DEVICE_LEFT, dst=COORDINATOR_ID,
                          payload={"key": key, "device_id": failed}, **common))
+        self.find_replacement(ctx, rid, key, failed)
 
+    def check_devices(self, ctx: NodeContext) -> None:
+        waiting = sorted(self.waiting_rebinds.items())  # before this round adds new ones
+        super().check_devices(ctx)
+        for rid, (key, failed) in waiting:
+            self.find_replacement(ctx, rid, key, failed, retry=True)
+
+    def find_replacement(self, ctx: NodeContext, rid: str, key: str, failed: str,
+                         retry: bool = False) -> None:
+        """If no device is free, the redeployment stays open and is retried at every check
+        (legacy hung; see deviations D9); its messages are the usual 6."""
+        task_id, slot, service, _ = parse_bkey(key)
         task = ctx.workflow.task(task_id)
         exclude = same_service_devices(self.bindings, key) | {failed}
+        if retry:  # by now we know whether the departed device came back
+            exclude.discard(failed)
         # a watched (deployable) service always uses cells: 1, i.e. this peer's own cell
-        new = select_device(ctx, self.policy(ctx), task, parse_bkey(key)[1],
-                            requirement(task, service), exclude)
+        new = select_device(ctx, self.policy(ctx), task, slot, requirement(task, service),
+                            exclude)
         if new is None:
-            self.rebinds.pop(rid)
-            self.emit_rebind_ended(ctx, rid, None)
-            self.fail_key(ctx, key)
+            self.waiting_rebinds[rid] = (key, failed)
             return
+        self.waiting_rebinds.pop(rid, None)
         self.take_over(ctx, key, new.id)
         emit_bound(ctx, key, new.id, rid)
         if not start_deploy(ctx, key, new.id, rebind_id=rid, extra={"task_id": task_id}):

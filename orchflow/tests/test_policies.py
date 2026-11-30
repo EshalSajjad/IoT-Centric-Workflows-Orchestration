@@ -82,8 +82,14 @@ def rebind_for(net: Net, service: str) -> RebindStarted:
 def test_registry_is_generated_deterministically_from_the_testbed_yaml() -> None:
     spec = load_yaml(ROOT / "configs" / "testbed_20x20.yaml", TestbedSpec)
     a, b = build_registry(spec), build_registry(spec)
-    assert len(a.peers()) == 20 and len(a.devices()) == 400 and len(a.cells()) == 20
+    # 20 x 20 ordinary devices + 25 placed sensors + 12 cameras
+    assert len(a.peers()) == 20 and len(a.devices()) == 437 and len(a.cells()) == 20
     assert [d.location for d in a.devices()] == [d.location for d in b.devices()]
+    # the 400 ordinary devices are the legacy layout exactly, placed devices come after them
+    legacy = build_registry(load_yaml(ROOT / "configs" / "testbed_20x20_legacy.yaml",
+                                      TestbedSpec))
+    assert ([(d.id, d.cell_id, d.location) for d in a.devices()[:400]]
+            == [(d.id, d.cell_id, d.location) for d in legacy.devices()])
     cells = {c.id: c for c in a.cells()}
     for d in a.devices():  # every device lies inside its own cell
         assert d.location.distance_m(cells[d.cell_id].center) <= cells[d.cell_id].radius_m
@@ -222,15 +228,38 @@ def test_replacement_stays_in_the_task_cell(mode: str) -> None:
         assert reg.device(end.new_device_id or "").cell_id == reg.device(gone).cell_id
 
 
-@pytest.mark.parametrize("mode", ["gom", "lom"])
-def test_no_replacement_fails_the_waiting_instances(mode: str) -> None:
+@pytest.mark.parametrize(("mode", "sent"), [("gom", 2), ("lom", 3)])
+def test_with_no_replacement_the_redeployment_stays_open(mode: str, sent: int) -> None:
+    """Nobody to take over: the redeployment keeps looking instead of giving up for good;
+    the instances wait (and miss their deadlines). Only its opening messages are sent."""
     net = make_net(mode, n_peers=1, per_peer=1)  # nobody to take over
     net.run(30)
-    net.depart("dev-0001", at=100)
-    net.run(600)
-    ends = net.of_type(RebindEnded)
-    assert ends and not any(e.ok for e in ends)
-    assert any(not e.ok for e in net.of_type(TaskInstanceEnded))
+    net.depart("dev-0001", at=100, unavailable=True)
+    net.run(1200)
+    [rb] = net.of_type(RebindStarted)
+    assert not net.of_type(RebindEnded)
+    assert len(net.rebind_messages(rb.rebind_id)) == sent  # retries cost no messages
+    assert not [e for e in net.of_type(TaskInstanceEnded) if e.t > 100]
+
+
+@pytest.mark.parametrize(("mode", "cost"), [("gom", 8), ("lom", 6)])
+def test_a_waiting_redeployment_completes_when_a_device_is_free_again(mode: str,
+                                                                       cost: int) -> None:
+    """The cell's only spare is away too; once it is back, the next retry takes it."""
+    net = make_net(mode, n_peers=1, per_peer=2)
+    net.run(30)
+    bound = initial_device(net, "plume_service")
+    spare = "dev-0002" if bound == "dev-0001" else "dev-0001"
+    net.depart(spare, at=50, unavailable=True)
+    net.depart(bound, at=100, unavailable=True)
+    net.rejoin(spare, at=600)
+    net.run(1800)
+    [rb] = net.of_type(RebindStarted)
+    [end] = net.of_type(RebindEnded)
+    assert end.ok and end.new_device_id == spare and end.t > 600
+    assert len(net.rebind_messages(rb.rebind_id)) == cost
+    later = [e for e in net.of_type(TaskInstanceEnded) if e.t > end.t]
+    assert later and all(e.ok for e in later)
 
 
 def test_gom_coordinator_never_repicks_the_departed_device() -> None:

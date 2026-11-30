@@ -1,9 +1,10 @@
-# The paper's testbed: 20 peer nodes x 20 devices, with
+# The paper's testbed: 20 peer nodes x 20 devices (mobile compute devices offering the fog
+# services, dev-0001..dev-0400, laid out exactly as in the legacy layout), plus
 #   - 25 plume sensors near the incident site in 3 different cells (5 of each kind), and
-#   - 12 cameras at 3 intersections in 3 cells (4 per intersection).
-# Sensors and cameras each offer only their own service and never leave (fixed
-# infrastructure, like legacy's always-on sensor server; docs/deviations.md D18). Every
-# other device is a mobile compute device offering the fog services.
+#   - 12 cameras at 3 intersections in 3 cells (4 per intersection),
+# as extra devices dev-0401..dev-0437. Sensors and cameras each offer only their own service
+# and never leave (fixed infrastructure, like legacy's always-on sensor server;
+# docs/deviations.md D18).
 # The incident is area_center; the 3 cells nearest it are cell-13, cell-08 and cell-07.
 # The intersections are made up (the paper doesn't give them): one inside each of those
 # cells. workflows/traffic.yaml and imw_demo.yaml use the same three points as slots.

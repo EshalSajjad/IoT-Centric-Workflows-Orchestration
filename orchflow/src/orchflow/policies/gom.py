@@ -51,6 +51,15 @@ class GomCoordinator(CoordinatorBase):
         self.params = params
         self.bindings: dict[str, str | None] = {}
         self.setup_left: dict[str, int] = {}  # task -> deployments still running
+        self.waiting_rebinds: dict[str, Message] = {}  # rid -> DEVICE_LEFT, nothing free yet
+
+    def on_timer(self, ctx: NodeContext, name: str, data: dict[str, Any]) -> None:
+        if name.startswith("retry:"):
+            msg = self.waiting_rebinds.get(data["rid"])
+            if msg is not None:
+                self.redeploy(ctx, msg, retry=True)
+        else:
+            super().on_timer(ctx, name, data)
 
     def on_start(self, ctx: NodeContext) -> None:
         for task in ctx.workflow.topological_order():
@@ -77,21 +86,24 @@ class GomCoordinator(CoordinatorBase):
         else:  # REDEPLOY_START / REDEPLOY_DONE are notifications only (logged by runtime)
             super().on_message(ctx, msg)
 
-    def redeploy(self, ctx: NodeContext, msg: Message) -> None:
+    def redeploy(self, ctx: NodeContext, msg: Message, retry: bool = False) -> None:
         """Legacy GOM_Approach.selectAlternateDevice + Workflow_Coordinator_Main:259-350.
-        Unlike legacy, the departed device is excluded (legacy could re-pick it)."""
+        Unlike legacy, the departed device is excluded (legacy could re-pick it). If no device
+        is free, the redeployment stays open and is retried every check interval (legacy
+        hung; see deviations D9) -- its messages are the usual 8, sent once one is found."""
         rid, key, failed = msg.rebind_id or "", msg.payload["key"], msg.payload["device_id"]
         task_id, slot, service, _ = parse_bkey(key)
         task = ctx.workflow.task(task_id)
         exclude = same_service_devices(self.bindings, key) | {failed}
+        if retry:  # by now the registry knows whether the departed device came back
+            exclude.discard(failed)
         new = select_device(ctx, self.policy(ctx), task, slot, requirement(task, service),
                             exclude)
         if new is None:
-            self.bindings[key] = None
-            ctx.send(Message(kind=MsgKind.REBIND_REPLY, src=ctx.node_id, dst=msg.src,
-                             task_id=task_id, rebind_id=rid,
-                             payload={"key": key, "device_id": None}))
+            self.waiting_rebinds[rid] = msg
+            ctx.set_timer(f"retry:{rid}", self.params.check_interval_s, {"rid": rid})
             return
+        self.waiting_rebinds.pop(rid, None)
         for k in [key, *carried_keys(self.bindings, key, failed, self.params, ctx.workflow)]:
             self.bindings[k] = new.id
         emit_bound(ctx, key, new.id, rid)
