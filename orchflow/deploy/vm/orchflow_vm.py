@@ -2,8 +2,10 @@
 
     python deploy/vm/orchflow_vm.py setup  -i inventory.yaml        # bootstrap every VM
     python deploy/vm/orchflow_vm.py update -i inventory.yaml        # same commit everywhere
-    python deploy/vm/orchflow_vm.py check  -i inventory.yaml experiments/plume_gom.yaml
-    python deploy/vm/orchflow_vm.py run    -i inventory.yaml experiments/plume_gom.yaml --seeds 3
+    python deploy/vm/orchflow_vm.py check  -i inventory.yaml EXPERIMENT.yaml
+    python deploy/vm/orchflow_vm.py run    -i inventory.yaml EXPERIMENT.yaml --seeds 3
+
+    e.g. EXPERIMENT.yaml = experiments/table1/plume_gom_exponential.yaml
     python deploy/vm/orchflow_vm.py stop   -i inventory.yaml
 
 Run it from the orchflow/ folder with orchflow installed (`uv sync`), since it checks the
@@ -420,7 +422,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="also check the hosts cover this experiment's testbed")
 
     r = sub.add_parser("run", help="run an experiment across the VMs and build Table I")
-    r.add_argument("experiment", type=Path, help="e.g. experiments/plume_gom.yaml")
+    r.add_argument("experiment", type=Path,
+                   help="e.g. experiments/table1/plume_gom_exponential.yaml")
     r.add_argument("--seeds", type=int, help="run seeds 0..N-1 (default: from the YAML)")
     r.add_argument("--duration", type=float, help="override duration_s, e.g. 120 for a smoke test")
     r.add_argument("--ready-timeout", type=float, default=120.0,

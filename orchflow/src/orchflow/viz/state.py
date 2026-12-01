@@ -25,7 +25,7 @@ from orchflow.core.messages import Message, MsgKind
 from orchflow.core.models import COORDINATOR_ID, ServiceKind
 from orchflow.core.spec import WorkflowSpec
 from orchflow.policies.common import bindable, parse_bkey
-from orchflow.services.plume import compute_plume
+from orchflow.services.plume import compute_plume, mean_reading
 from orchflow.viz.graph import node_id, workflow_graph
 from orchflow.viz.kml import read_aloha_kml, threat_polygon
 from orchflow.viz.vehicles import VehicleSimulator
@@ -41,6 +41,21 @@ PLUME_MODES = ("aloha", "computed")
 # a box stays grey at least this long after its work ends, so a service that answers within
 # milliseconds still shows "in execution" on a page that polls every second (display only)
 EXEC_HOLD_S = 1.5
+
+
+def _reading_text(name: str, outs: Any) -> str | None:
+    """One line per service: the reading, or the mean of several sensors' readings
+    ("8 knots (mean of 5)")."""
+    outs = [o for o in (outs if isinstance(outs, list) else [outs])
+            if isinstance(o, dict) and o.get("reading")]
+    if not outs:
+        return None
+    if len(outs) == 1:
+        return str(outs[0]["reading"])
+    mean, unit = mean_reading(outs, name), outs[0].get("unit")
+    if mean is None or unit is None:
+        return f"{outs[0]['reading']} (1 of {len(outs)})"
+    return f"{mean:.0f} {unit} (mean of {len(outs)})"
 
 
 class DashboardState:
@@ -233,8 +248,8 @@ class DashboardState:
         task["ok" if ok else "failed"] += 1
         task["status"] = "waiting for input"
         outputs = msg.payload.get("outputs") or {}
-        readings = {name: out.get("reading") for name, out in outputs.items()
-                    if isinstance(out, dict) and out.get("reading")}
+        readings = {name: text for name, outs in outputs.items()
+                    if (text := _reading_text(name, outs))}
         if readings:
             task["readings"] = readings
         if not ok:

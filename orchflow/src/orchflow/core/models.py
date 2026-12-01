@@ -82,6 +82,9 @@ class Device(Frozen):
     location: Location
     specs: DeviceSpecs = DeviceSpecs()
     address: str | None = None  # live runtime only
+    # False = fixed infrastructure (a placed sensor or camera): the mobility model never
+    # makes it leave. Randomly placed devices are mobile, as in the paper.
+    mobile: bool = True
 
 
 class Artifact(Frozen):

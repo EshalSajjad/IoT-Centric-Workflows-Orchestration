@@ -1,7 +1,8 @@
 """``orchestration: {name: lom}`` -- Local Orchestration Mode (Track 1).
 
-The coordinator delegates each task to the peer of the task's cell; that peer picks the
-devices and runs redeployments itself, using only its own cell. Port of legacy
+The coordinator delegates each task to the peer of the task's cell (with ``slot_locations``,
+each slot to the peer of its own cell); that peer picks the devices and runs redeployments
+itself, in its own cell (or the ``cells`` nearest cells a requirement asks for). Port of legacy
 LOM_Approach.java and peer-node Mobility_LOM.java / xml_task_parser.java.
 
 Redeployment (docs/protocol.md has the full table with legacy file:line references):
@@ -41,22 +42,32 @@ from orchflow.policies.common import (
     requirement,
     same_service_devices,
     select_device,
+    slot_peers,
     start_deploy,
-    task_peer,
 )
 
 
 class LomCoordinator(CoordinatorBase):
+    def __init__(self) -> None:
+        super().__init__()
+        self.unacked: dict[str, set[str]] = {}  # task -> peers that haven't bound yet
+
     def on_start(self, ctx: NodeContext) -> None:
         for task in ctx.workflow.topological_order():
-            peer = task_peer(ctx.registry, task)
-            self.task_peers[task.id] = peer.id
-            ctx.send(Message(kind=MsgKind.TASK_DELEGATE, src=ctx.node_id, dst=peer.id,
-                             task_id=task.id))
+            peers = self.task_peers[task.id] = slot_peers(ctx.registry, task)
+            self.unacked[task.id] = set(peers.values())
+            # each slot goes to the peer of its own cell (one per intersection for traffic)
+            for peer_id in sorted(set(peers.values())):
+                slots = [s for s, p in sorted(peers.items()) if p == peer_id]
+                ctx.send(Message(kind=MsgKind.TASK_DELEGATE, src=ctx.node_id, dst=peer_id,
+                                 task_id=task.id, payload={"slots": slots}))
 
     def on_message(self, ctx: NodeContext, msg: Message) -> None:
         if msg.kind == MsgKind.BIND_ACK and msg.task_id is not None:
-            self.mark_ready(ctx, msg.task_id)
+            waiting = self.unacked.get(msg.task_id, set())
+            waiting.discard(msg.src)
+            if not waiting:
+                self.mark_ready(ctx, msg.task_id)
         else:
             super().on_message(ctx, msg)
 
@@ -65,23 +76,26 @@ class LomPeer(PeerBase):
     def __init__(self, peer: PeerNode, params: Any) -> None:
         super().__init__(peer, params)
         self.setup_left: dict[str, int] = {}
+        self.waiting_rebinds: dict[str, tuple[str, str]] = {}  # rid -> (key, departed device)
 
     def on_message(self, ctx: NodeContext, msg: Message) -> None:
         if msg.kind == MsgKind.TASK_DELEGATE and msg.task_id is not None:
-            self.setup_task(ctx, msg.task_id)
+            self.setup_task(ctx, msg.task_id, msg.payload.get("slots"))
         else:
             super().on_message(ctx, msg)
 
-    def setup_task(self, ctx: NodeContext, task_id: str) -> None:
+    def setup_task(self, ctx: NodeContext, task_id: str, slots: list[int] | None = None) -> None:
         """Legacy LOM: the peer parses the delegated workflow and searches its own registry
-        (xml_task_parser.Database_Search / Device_Search)."""
+        (xml_task_parser.Database_Search / Device_Search). ``slots``: the task's parallel
+        instances this peer runs (default all)."""
         task = ctx.workflow.task(task_id)
-        bound = bind_task(ctx, self.policy(ctx), task, self.peer.cell_id)
+        bound = bind_task(ctx, self.policy(ctx), task, slots)
         self.bindings.update(bound)
         for key, dev in sorted(bound.items()):
             if dev is not None:
                 emit_bound(ctx, key, dev)
-                self.last_seen.setdefault(dev, ctx.now())
+                if self.in_cell(ctx, dev):  # a device of another cell: at first request
+                    self.last_seen.setdefault(dev, ctx.now())
         started = sum(start_deploy(ctx, k, d, rebind_id=None, extra={"task_id": task_id})
                       for k, d in sorted(bound.items()) if d is not None)
         self.setup_left[task_id] = started
@@ -106,16 +120,30 @@ class LomPeer(PeerBase):
                          payload={"key": key}, **common))
         ctx.send(Message(kind=MsgKind.DEVICE_LEFT, dst=COORDINATOR_ID,
                          payload={"key": key, "device_id": failed}, **common))
+        self.find_replacement(ctx, rid, key, failed)
 
+    def check_devices(self, ctx: NodeContext) -> None:
+        waiting = sorted(self.waiting_rebinds.items())  # before this round adds new ones
+        super().check_devices(ctx)
+        for rid, (key, failed) in waiting:
+            self.find_replacement(ctx, rid, key, failed, retry=True)
+
+    def find_replacement(self, ctx: NodeContext, rid: str, key: str, failed: str,
+                         retry: bool = False) -> None:
+        """If no device is free, the redeployment stays open and is retried at every check
+        (legacy hung; see deviations D9); its messages are the usual 6."""
+        task_id, slot, service, _ = parse_bkey(key)
         task = ctx.workflow.task(task_id)
         exclude = same_service_devices(self.bindings, key) | {failed}
-        new = select_device(ctx, self.policy(ctx), task, requirement(task, service),
-                            self.peer.cell_id, exclude)
+        if retry:  # by now we know whether the departed device came back
+            exclude.discard(failed)
+        # a watched (deployable) service always uses cells: 1, i.e. this peer's own cell
+        new = select_device(ctx, self.policy(ctx), task, slot, requirement(task, service),
+                            exclude)
         if new is None:
-            self.rebinds.pop(rid)
-            self.emit_rebind_ended(ctx, rid, None)
-            self.fail_key(ctx, key)
+            self.waiting_rebinds[rid] = (key, failed)
             return
+        self.waiting_rebinds.pop(rid, None)
         self.take_over(ctx, key, new.id)
         emit_bound(ctx, key, new.id, rid)
         if not start_deploy(ctx, key, new.id, rebind_id=rid, extra={"task_id": task_id}):
@@ -127,7 +155,8 @@ class LomPeer(PeerBase):
                          task_id=task_id, rebind_id=rid, payload={"key": key}))
         self.emit_rebind_ended(ctx, rid, new)
         ctx.send(Message(kind=MsgKind.START_SERVICE, src=ctx.node_id, dst=new,
-                         task_id=task_id, rebind_id=rid, payload={"key": key}))
+                         task_id=task_id, rebind_id=rid,
+                         payload={"key": key, "peer": ctx.node_id}))
 
     def on_work_done(self, ctx: NodeContext, work_id: str, ok: bool,
                      data: dict[str, Any]) -> None:

@@ -8,12 +8,18 @@ import pytest
 from policy_net import Net
 
 from orchflow.core.events import DeviceBound, RebindStarted, TaskInstanceEnded, TaskInstanceStarted
-from orchflow.core.models import ServiceKind
+from orchflow.core.models import Location, ServiceKind
 from orchflow.core.plugins import create
 from orchflow.core.registry import build_registry
 from orchflow.core.spec import PluginRef, TestbedSpec, WorkflowSpec, load_yaml
 from orchflow.core.testing import tiny_experiment
-from orchflow.importers.legacy_xml import extract, parse_legacy_workflow, to_yaml
+from orchflow.importers.legacy_xml import (
+    apply_layout,
+    extract,
+    main,
+    parse_legacy_workflow,
+    to_yaml,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 XML = ROOT / "tests" / "fixtures" / "legacy_imw.xml"  # copy of the legacy IMW model
@@ -54,20 +60,63 @@ def test_bad_xml_is_rejected() -> None:
                               "<Deployable>non_deployable</Deployable></Gamma></Task></Workflow>")
 
 
+SENSORS = ["wind_speed", "wind_direction", "temperature", "humidity", "aerosol_concentration"]
+# the paper's layout (configs/testbed_20x20.yaml): 5 of each sensor over 3 cells; 4 cameras at
+# each of 3 intersections
+PLUME = {"counts": dict.fromkeys(SENSORS, 5), "cells": dict.fromkeys(SENSORS, 3)}
+INTERSECTIONS = [Location(lat=30.456587, lon=-91.204823), Location(lat=30.455509, lon=-91.205553),
+                 Location(lat=30.456587, lon=-91.206907)]
+TRAFFIC = {"counts": {"camera_feed_intersection_1": 4}, "slots": {"4": INTERSECTIONS}}
+
+
 def test_committed_workflow_yamls_match_the_importer() -> None:
     wf = parse_legacy_workflow(XML)
+    plume = extract(wf, ["1"], workflow_id="plume", name="Plume modelling (IMW task 1)",
+                    period_s=60, deadline_s=58)
+    traffic = extract(wf, ["4"], workflow_id="traffic",
+                      name="Traffic monitoring (IMW task 4, 3 intersections)",
+                      period_s=60, deadline_s=40)
+    demo = extract(wf, [t.id for t in wf.tasks], workflow_id="imw_demo",
+                   name="Incident management workflow, demo pace (legacy IMW, every 15 s)",
+                   period_s=15, deadline_s=15)
     expected = {
-        "imw.yaml": wf,
-        "plume.yaml": extract(wf, ["1"], workflow_id="plume", name="Plume modelling (IMW task 1)",
-                              period_s=60, deadline_s=58),
-        "traffic.yaml": extract(wf, ["4"], workflow_id="traffic",
-                                name="Traffic monitoring (IMW task 4, 3 intersections)",
-                                period_s=60, deadline_s=40, parallel_instances=3),
+        "imw.yaml": wf,  # the legacy IMW as it is in the XML
+        "plume.yaml": apply_layout(plume, **PLUME),
+        "traffic.yaml": apply_layout(traffic, **TRAFFIC),
+        "imw_demo.yaml": apply_layout(demo, counts={**PLUME["counts"], **TRAFFIC["counts"]},
+                                      cells=PLUME["cells"], slots=TRAFFIC["slots"]),
     }
     for fname, spec in expected.items():
         committed = (ROOT / "workflows" / fname).read_text(encoding="utf-8")
         assert body(committed) == to_yaml(spec), f"workflows/{fname} is stale; regenerate it"
         assert load_yaml(ROOT / "workflows" / fname, WorkflowSpec) == spec
+
+
+def test_layout_flags(tmp_path: Path) -> None:
+    out = tmp_path / "t.yaml"
+    assert main([str(XML), "-o", str(out), "--task", "4", "--count",
+                 "camera_feed_intersection_1=4", "--slot", "4=30.1,-91.1",
+                 "--slot", "4=30.2,-91.2"]) == 0
+    [task] = load_yaml(out, WorkflowSpec).tasks
+    assert task.parallel_instances == 2  # one per --slot
+    assert task.slot_locations == [Location(lat=30.1, lon=-91.1), Location(lat=30.2, lon=-91.2)]
+    assert task.slot_location(1) == Location(lat=30.2, lon=-91.2)
+    assert task.requirements[0].count == 4
+    assert out.read_bytes().count(b"\r") == 0  # LF even on Windows
+
+
+def test_layout_is_validated() -> None:
+    wf = parse_legacy_workflow(XML)
+    with pytest.raises(KeyError, match="no requirement"):
+        apply_layout(wf, counts={"no_such_service": 2})
+    with pytest.raises(KeyError, match="no task"):
+        apply_layout(wf, slots={"99": INTERSECTIONS})
+    # a peer only hears its own cell's heartbeats, so a deployed service can't span cells
+    with pytest.raises(ValueError, match="cells: 1"):
+        apply_layout(wf, cells={"plume_service": 3})
+    for bad in (["--count", "wind_speed"], ["--slot", "4=north"], ["--cells", "x=y"]):
+        with pytest.raises(SystemExit):
+            main([str(XML), *bad])
 
 
 @pytest.mark.parametrize(("mode", "workload", "cost"),

@@ -40,8 +40,8 @@ from orchflow.policies.common import (
     requirement,
     same_service_devices,
     select_device,
+    slot_peers,
     start_deploy,
-    task_peer,
 )
 
 
@@ -50,21 +50,30 @@ class GomCoordinator(CoordinatorBase):
         super().__init__()
         self.params = params
         self.bindings: dict[str, str | None] = {}
-        self.task_cells: dict[str, str] = {}
         self.setup_left: dict[str, int] = {}  # task -> deployments still running
+        self.waiting_rebinds: dict[str, Message] = {}  # rid -> DEVICE_LEFT, nothing free yet
+
+    def on_timer(self, ctx: NodeContext, name: str, data: dict[str, Any]) -> None:
+        if name.startswith("retry:"):
+            msg = self.waiting_rebinds.get(data["rid"])
+            if msg is not None:
+                self.redeploy(ctx, msg, retry=True)
+        else:
+            super().on_timer(ctx, name, data)
 
     def on_start(self, ctx: NodeContext) -> None:
         for task in ctx.workflow.topological_order():
-            peer = task_peer(ctx.registry, task)
-            self.task_peers[task.id], self.task_cells[task.id] = peer.id, peer.cell_id
-            bound = bind_task(ctx, self.policy(ctx), task, peer.cell_id)
+            peers = self.task_peers[task.id] = slot_peers(ctx.registry, task)
+            bound = bind_task(ctx, self.policy(ctx), task)
             self.bindings.update(bound)
             for key, dev in sorted(bound.items()):
                 if dev is not None:
                     emit_bound(ctx, key, dev)
-            # communication message: tell the peer which device serves what
-            ctx.send(Message(kind=MsgKind.TASK_ASSIGN, src=ctx.node_id, dst=peer.id,
-                             task_id=task.id, payload={"bindings": bound}))
+            # communication message: tell each peer which device serves what in its slots
+            for peer_id in sorted(set(peers.values())):
+                mine = {k: d for k, d in bound.items() if peers[parse_bkey(k)[1]] == peer_id}
+                ctx.send(Message(kind=MsgKind.TASK_ASSIGN, src=ctx.node_id, dst=peer_id,
+                                 task_id=task.id, payload={"bindings": mine}))
             started = sum(start_deploy(ctx, k, d, rebind_id=None, extra={"task_id": task.id})
                           for k, d in sorted(bound.items()) if d is not None)
             self.setup_left[task.id] = started
@@ -77,21 +86,24 @@ class GomCoordinator(CoordinatorBase):
         else:  # REDEPLOY_START / REDEPLOY_DONE are notifications only (logged by runtime)
             super().on_message(ctx, msg)
 
-    def redeploy(self, ctx: NodeContext, msg: Message) -> None:
+    def redeploy(self, ctx: NodeContext, msg: Message, retry: bool = False) -> None:
         """Legacy GOM_Approach.selectAlternateDevice + Workflow_Coordinator_Main:259-350.
-        Unlike legacy, the departed device is excluded (legacy could re-pick it)."""
+        Unlike legacy, the departed device is excluded (legacy could re-pick it). If no device
+        is free, the redeployment stays open and is retried every check interval (legacy
+        hung; see deviations D9) -- its messages are the usual 8, sent once one is found."""
         rid, key, failed = msg.rebind_id or "", msg.payload["key"], msg.payload["device_id"]
-        task_id, _, service, _ = parse_bkey(key)
+        task_id, slot, service, _ = parse_bkey(key)
         task = ctx.workflow.task(task_id)
         exclude = same_service_devices(self.bindings, key) | {failed}
-        new = select_device(ctx, self.policy(ctx), task, requirement(task, service),
-                            self.task_cells[task_id], exclude)
+        if retry:  # by now the registry knows whether the departed device came back
+            exclude.discard(failed)
+        new = select_device(ctx, self.policy(ctx), task, slot, requirement(task, service),
+                            exclude)
         if new is None:
-            self.bindings[key] = None
-            ctx.send(Message(kind=MsgKind.REBIND_REPLY, src=ctx.node_id, dst=msg.src,
-                             task_id=task_id, rebind_id=rid,
-                             payload={"key": key, "device_id": None}))
+            self.waiting_rebinds[rid] = msg
+            ctx.set_timer(f"retry:{rid}", self.params.check_interval_s, {"rid": rid})
             return
+        self.waiting_rebinds.pop(rid, None)
         for k in [key, *carried_keys(self.bindings, key, failed, self.params, ctx.workflow)]:
             self.bindings[k] = new.id
         emit_bound(ctx, key, new.id, rid)
@@ -107,7 +119,9 @@ class GomCoordinator(CoordinatorBase):
                          payload={"key": key, "device_id": new}, **common))
         ctx.send(Message(kind=MsgKind.DEPLOY, dst=new, payload={"key": key}, **common))
         ctx.send(Message(kind=MsgKind.TASK_ASSIGN, dst=new, payload={"key": key}, **common))
-        ctx.send(Message(kind=MsgKind.START_SERVICE, dst=new, payload={"key": key}, **common))
+        # "peer": who runs the task, so a replacement from another cell answers it
+        ctx.send(Message(kind=MsgKind.START_SERVICE, dst=new,
+                         payload={"key": key, "peer": peer}, **common))
 
     def on_work_done(self, ctx: NodeContext, work_id: str, ok: bool,
                      data: dict[str, Any]) -> None:
@@ -130,7 +144,7 @@ class GomPeer(PeerBase):
         if msg.kind == MsgKind.TASK_ASSIGN and "bindings" in msg.payload:
             for key, dev in msg.payload["bindings"].items():
                 self.bindings[key] = dev
-                if dev is not None:
+                if dev is not None and self.in_cell(ctx, dev):  # others: at first request
                     self.last_seen.setdefault(dev, ctx.now())
         elif msg.kind == MsgKind.REBIND_REPLY and msg.rebind_id in self.rebinds:
             key, new = msg.payload["key"], msg.payload["device_id"]

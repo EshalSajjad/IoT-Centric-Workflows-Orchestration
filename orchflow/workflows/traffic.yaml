@@ -1,5 +1,5 @@
 # GENERATED from the legacy workflow XML -- do not edit by hand.
-# python -m orchflow.importers.legacy_xml ../workflow-coordinator/incident-management-workflow-model.xml -o workflows/traffic.yaml --task 4 --period 60 --deadline 40 --parallel 3 --name 'Traffic monitoring (IMW task 4, 3 intersections)'
+# python -m orchflow.importers.legacy_xml ../workflow-coordinator/incident-management-workflow-model.xml -o workflows/traffic.yaml --task 4 --period 60 --deadline 40 --name 'Traffic monitoring (IMW task 4, 3 intersections)' --slot 4=30.456587,-91.204823 --slot 4=30.455509,-91.205553 --slot 4=30.456587,-91.206907 --count camera_feed_intersection_1=4
 id: traffic
 name: Traffic monitoring (IMW task 4, 3 intersections)
 tasks:
@@ -11,6 +11,7 @@ tasks:
   requirements:
   - service_name: camera_feed_intersection_1
     kind: sensor
+    count: 4
   - service_name: traffic_flow_service
     kind: fog
     deployable: true
@@ -18,3 +19,10 @@ tasks:
   period_s: 60.0
   deadline_s: 40.0
   parallel_instances: 3
+  slot_locations:
+  - lat: 30.456587
+    lon: -91.204823
+  - lat: 30.455509
+    lon: -91.205553
+  - lat: 30.456587
+    lon: -91.206907

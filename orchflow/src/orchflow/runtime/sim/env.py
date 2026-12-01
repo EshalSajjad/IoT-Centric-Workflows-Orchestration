@@ -319,7 +319,7 @@ class SimRunner:
                     self.env.process(self._scheduled_presence(device, presence[device.id]))
                     continue
                 self._join_device(device)
-                if self.enable_mobility:
+                if self.enable_mobility and device.mobile:  # placed sensors never leave
                     self.env.process(self._device_lifecycle(device))
             self.env.run(until=self.experiment.duration_s)
             self.emit(RunEnded(t=float(self.env.now), node=COORDINATOR_ID,

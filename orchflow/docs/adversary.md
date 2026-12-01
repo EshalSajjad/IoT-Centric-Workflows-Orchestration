@@ -46,6 +46,7 @@ Tests: `tests/test_adversary.py`.
 |---|---|---|
 | `count` / `fraction` | 10 % | number of attackers (fraction of eligible devices, at least 1) |
 | `cells` | all | only devices in these cells can be attackers |
+| `services` | all | only devices offering one of these services can be attackers. In the paper testbed the devices nearest a task are fixed sensors that nobody watches, so a vanishing sensor is never redeployed; use `[plume_service]` / `[traffic_flow_service]` to attack the deployed service |
 | `placement` | `random` | `random` (seeded per run) or `near_task`: the devices nearest `target_task`, i.e. the ones nearest binding actually picks |
 | `target_task` | first task | the task `near_task` and Sybil placement aim at |
 | `actions` | `[drop]` | `drop` (task dropping) and/or `falsify` (metric falsification) |

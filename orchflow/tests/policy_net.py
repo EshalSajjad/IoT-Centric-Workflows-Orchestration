@@ -61,7 +61,12 @@ class NetContext:
                    artifact: Artifact | None = None, data: dict[str, Any] | None = None) -> None:
         dur = self.net.deploy_s if kind == "deploy" else self.net.execute_s
         self.net.work.append((self.node_id, work_id, kind))
-        self.net.push(self.net.t + dur, "work", self.node_id, (work_id, data or {}))
+        data = dict(data or {})
+        if self.net.outputs and kind == "execute" and self.node_id.startswith("dev-"):
+            # like the live services: a reading, here the device's number
+            v = int(self.node_id[4:])
+            data["output"] = {"value": v, "unit": "u", "reading": f"{v} u"}
+        self.net.push(self.net.t + dur, "work", self.node_id, (work_id, data))
 
     def emit(self, event: Event) -> None:
         self.net.events.append(event)
@@ -70,7 +75,9 @@ class NetContext:
 class Net:
     def __init__(self, protocol: OrchestrationProtocol, registry: Registry,
                  workflow: WorkflowSpec, experiment: ExperimentSpec, *, seed: int = 0,
-                 latency_s: float = 0.01, deploy_s: float = 3.0, execute_s: float = 1.0) -> None:
+                 latency_s: float = 0.01, deploy_s: float = 3.0, execute_s: float = 1.0,
+                 outputs: bool = False) -> None:
+        self.outputs = outputs  # devices' work returns a reading (as in the live runtime)
         self.registry, self.workflow, self.experiment = registry, workflow, experiment
         self.seed, self.latency_s, self.deploy_s, self.execute_s = (
             seed, latency_s, deploy_s, execute_s)
@@ -99,13 +106,23 @@ class Net:
     def push(self, t: float, kind: str, node: str, item: Any) -> None:
         heapq.heappush(self._q, (t, self.next_seq(), kind, node, item))
 
-    def depart(self, device_id: str, at: float) -> None:
-        self.push(at, "depart", device_id, None)
+    def depart(self, device_id: str, at: float, *, unavailable: bool = False) -> None:
+        """``unavailable``: also take it out of the registry at once, as the sim runtime
+        does (by default only the peer's own detection does that)."""
+        self.push(at, "depart", device_id, unavailable)
+
+    def rejoin(self, device_id: str, at: float) -> None:
+        self.push(at, "rejoin", device_id, None)
 
     def run(self, until: float) -> None:
         while self._q and self._q[0][0] <= until:
             t, _, kind, node, item = heapq.heappop(self._q)
             self.t = t
+            if kind == "rejoin" and node in self.gone:  # back, like the sim runtime's rejoin
+                self.gone.discard(node)
+                self.registry.set_available(node, True)
+                self.logic[node].on_start(self.ctx[node])
+                continue
             if node in self.gone:
                 continue
             logic, ctx = self.logic.get(node), self.ctx.get(node)
@@ -123,6 +140,8 @@ class Net:
                 logic.on_work_done(ctx, work_id, True, data)
             elif kind == "depart":
                 self.gone.add(node)
+                if item:
+                    self.registry.set_available(node, False)
                 self.events.append(DeviceLeft(t=t, node=node, device_id=node, graceful=False))
                 logic.on_depart(ctx, False)
         self.t = until

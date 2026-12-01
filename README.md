@@ -45,21 +45,21 @@ pip install -e ".[sim,live,analysis,dev]"
 
 ## Reproduce Table I (simulation)
 
-There is one experiment file per Table I column, in `orchflow/experiments/`:
+There is one experiment file per Table I column in `orchflow/experiments/table1/`, each in two
+versions: `_exponential` (the paper's 5-minute exponential mobility) and `_legacy` (the
+mobility rule in the legacy code). All run on the paper's testbed
+(`configs/testbed_20x20.yaml`) and the ideal network.
 
 | | GOM | LOM |
 |---|---|---|
-| Plume modelling | `plume_gom.yaml` | `plume_lom.yaml` |
-| Traffic monitoring | `traffic_gom.yaml` | `traffic_lom.yaml` |
-
-`experiments/table1/` has the same four columns twice: with exponential mobility and with the
-legacy mobility model (`{name: legacy}`), both on the ideal network.
+| Plume modelling | `plume_gom_exponential.yaml` | `plume_lom_exponential.yaml` |
+| Traffic monitoring | `traffic_gom_exponential.yaml` | `traffic_lom_exponential.yaml` |
 
 ```
 cd orchflow
-uv run orchflow run experiments/plume_gom.yaml               # 100 seeds x 60 simulated minutes
-uv run orchflow run experiments/plume_gom.yaml --seeds 5     # quicker
-uv run orchflow table1 results/plume-gom-<timestamp>         # mean and 95% CI across seeds
+uv run orchflow run experiments/table1/plume_gom_exponential.yaml            # 100 seeds x 60 min
+uv run orchflow run experiments/table1/plume_gom_exponential.yaml --seeds 5  # quicker
+uv run orchflow table1 results/table1-plume-gom-exponential-<timestamp>      # mean and 95% CI
 ```
 
 - **Speed:** one seed takes a couple of seconds.
@@ -116,6 +116,7 @@ The same experiment files run as real processes talking over MQTT.
 | CI: lint, types, tests | Calibrating delays and redeploy times against the paper |
 | Live dashboard: workflow monitor, incident map, ALOHA plume (`orchflow dashboard`) | Trust engine and trust-weighted binding |
 | Attackers: consistent, intermittent, strategic, Sybil, whitewash ([`docs/adversary.md`](orchflow/docs/adversary.md)) | Attack sweeps and degradation plots |
+| The paper's testbed: 25 plume sensors over 3 cells, 12 cameras at 3 intersections in 3 cells, each slot run by its own cell's peer (`configs/testbed_20x20.yaml`) | Authoring interface (adding devices / services, drawing workflows) |
 
 ---
 

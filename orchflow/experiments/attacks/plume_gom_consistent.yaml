@@ -21,5 +21,6 @@ adversary:
   params:
     count: 1                # or fraction: 0.1
     placement: near_task    # or random
+    services: [plume_service]   # attack the deployed service, not a fixed sensor
     actions: [drop]         # drop and/or falsify
     drop_mode: vanish       # silent | fail | vanish

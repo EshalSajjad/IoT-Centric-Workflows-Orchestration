@@ -11,7 +11,8 @@ x = metres downwind, y = metres crosswind, u = wind speed (m/s), Q = release rat
 sy / sz = Briggs rural dispersion coefficients for the Pasquill stability class (picked from
 the wind speed, daytime). A zone's edge is where C equals its threshold.
 
-Inputs are the instance's sensor readings, as the services return them (``services/__init__``):
+Inputs are the instance's sensor readings, as the services return them (``services/__init__``),
+one output or a list of them per service (several sensors of a kind are averaged):
 wind_speed (knots), wind_direction (degrees the wind blows FROM), temperature (deg C, for the
 ppm -> mg/m^3 conversion) and aerosol_concentration (scales the release, a stand-in for the
 source strength). Not a validated model: it gives the right shape, direction and rough size.
@@ -58,11 +59,25 @@ def ppm_to_g_m3(ppm: float, temperature_c: float, mw: float = BENZENE_MW) -> flo
     return ppm * mw / molar_volume_l / 1000.0
 
 
+def mean_reading(outputs: Any, name: str) -> float | None:
+    """Mean ``value`` of one service's outputs: a single output dict, or a list of them (one
+    per bound device, e.g. the 5 wind sensors). Directions are averaged on the circle, so
+    350 and 10 give 0, not 180. None if there is no numeric value."""
+    outs = outputs if isinstance(outputs, list) else [outputs]
+    vals = [float(o["value"]) for o in outs
+            if isinstance(o, dict) and isinstance(o.get("value"), int | float)]
+    if not vals:
+        return None
+    if name == "wind_direction":
+        s = sum(math.sin(math.radians(v)) for v in vals)
+        c = sum(math.cos(math.radians(v)) for v in vals)
+        return round(math.degrees(math.atan2(s, c)), 9) % 360  # -1e-14 -> 0, not 360
+    return sum(vals) / len(vals)
+
+
 def _value(readings: dict[str, Any], name: str, default: float) -> float:
-    r = readings.get(name)
-    if isinstance(r, dict) and isinstance(r.get("value"), int | float):
-        return float(r["value"])
-    return default
+    v = mean_reading(readings.get(name), name)
+    return default if v is None else v
 
 
 def compute_plume(readings: dict[str, Any], source: Location, *,

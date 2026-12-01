@@ -1,5 +1,5 @@
 # GENERATED from the legacy workflow XML -- do not edit by hand.
-# python -m orchflow.importers.legacy_xml ../workflow-coordinator/incident-management-workflow-model.xml -o workflows/plume.yaml --task 1 --period 60 --deadline 58 --name 'Plume modelling (IMW task 1)'
+# python -m orchflow.importers.legacy_xml ../workflow-coordinator/incident-management-workflow-model.xml -o workflows/plume.yaml --task 1 --period 60 --deadline 58 --name 'Plume modelling (IMW task 1)' --count wind_speed=5 --cells wind_speed=3 --count wind_direction=5 --cells wind_direction=3 --count temperature=5 --cells temperature=3 --count humidity=5 --cells humidity=3 --count aerosol_concentration=5 --cells aerosol_concentration=3
 id: plume
 name: Plume modelling (IMW task 1)
 tasks:
@@ -12,14 +12,24 @@ tasks:
   requirements:
   - service_name: wind_speed
     kind: sensor
+    count: 5
+    cells: 3
   - service_name: wind_direction
     kind: sensor
+    count: 5
+    cells: 3
   - service_name: temperature
     kind: sensor
+    count: 5
+    cells: 3
   - service_name: humidity
     kind: sensor
+    count: 5
+    cells: 3
   - service_name: aerosol_concentration
     kind: sensor
+    count: 5
+    cells: 3
   - service_name: computation_service_plume
     kind: fog
   - service_name: plume_service

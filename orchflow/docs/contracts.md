@@ -43,8 +43,8 @@ a device offers, e.g. `wind_speed`), `Artifact` (a file to deploy, e.g. the plum
 ### 2. Input files (`core/spec.py`), all YAML
 | File | Model | Says |
 |---|---|---|
-| `workflows/*.yaml` | `WorkflowSpec` | tasks, what services each needs, period, deadline, dependencies |
-| `configs/*.yaml` | `TestbedSpec` | how many peers × devices, area, seed → the registry is **generated** from this |
+| `workflows/*.yaml` | `WorkflowSpec` | tasks, what services each needs (`count` devices from the `cells` nearest cells), period, deadline, dependencies, parallel slots (optionally each at its own `slot_locations` entry, run by that cell's peer) |
+| `configs/*.yaml` | `TestbedSpec` | how many peers × devices, area, seed, what ordinary devices offer (`services_per_device`) and devices `placed` at known sites (sensors, cameras; fixed unless `mobile`) → the registry is **generated** from this |
 | `experiments/*.yaml` | `ExperimentSpec` | which workflow + testbed, `sim` or `live`, GOM or LOM, which plug-ins, how many seeds |
 
 Misspelt keys are rejected (so typos fail loudly). Examples are in each folder.

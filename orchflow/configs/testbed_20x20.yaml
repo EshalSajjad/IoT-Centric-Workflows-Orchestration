@@ -1,11 +1,37 @@
-# Paper testbed shape: 20 peer nodes x 20 devices (the legacy DB only had 10 x 20).
+# The paper's testbed: 20 peer nodes x 20 devices (mobile compute devices offering the fog
+# services, dev-0001..dev-0400, laid out exactly as in the legacy layout), plus
+#   - 25 plume sensors near the incident site in 3 different cells (5 of each kind), and
+#   - 12 cameras at 3 intersections in 3 cells (4 per intersection),
+# as extra devices dev-0401..dev-0437. Sensors and cameras each offer only their own service
+# and never leave (fixed infrastructure, like legacy's always-on sensor server;
+# docs/deviations.md D18).
+# The incident is area_center; the 3 cells nearest it are cell-13, cell-08 and cell-07.
+# The intersections are made up (the paper doesn't give them): one inside each of those
+# cells. workflows/traffic.yaml and imw_demo.yaml use the same three points as slots.
+# The legacy layout (every device offers everything) is testbed_20x20_legacy.yaml.
 name: testbed_20x20
 n_peers: 20
 devices_per_peer: 20
 area_center: {lat: 30.456048, lon: -91.205240}
 cell_radius_m: 100
-services_per_device: [wind_speed, wind_direction, temperature, humidity,
-                      aerosol_concentration, computation_service_plume, plume_service,
-                      camera_feed_intersection_1,
-                      traffic_flow_service]
+services_per_device: [computation_service_plume, plume_service, traffic_flow_service]
+placed:
+  # plume sensors: per kind, 5 devices round-robin over the 3 cells nearest the incident
+  - &plume_sensor
+    services: [wind_speed]
+    sites: [{lat: 30.456048, lon: -91.205240}]
+    count: 5
+    cells: 3
+  - {<<: *plume_sensor, services: [wind_direction]}
+  - {<<: *plume_sensor, services: [temperature]}
+  - {<<: *plume_sensor, services: [humidity]}
+  - {<<: *plume_sensor, services: [aerosol_concentration]}
+  # cameras: 4 within 15 m of each intersection
+  - services: [camera_feed_intersection_1]
+    sites:
+      - {lat: 30.456587, lon: -91.204823}  # in cell-08
+      - {lat: 30.455509, lon: -91.205553}  # in cell-13
+      - {lat: 30.456587, lon: -91.206907}  # in cell-07
+    count: 4
+    spread_m: 15
 registry_seed: 0

@@ -177,6 +177,9 @@ class AdversaryBase:
       count / fraction : number of attackers, or a share of the (eligible) devices
                          (default: 10 %, at least one)
       cells            : only devices in these cells are eligible (default: all)
+      services         : only devices offering one of these services are eligible (default:
+                         all), e.g. [plume_service] to attack the deployed service rather
+                         than a fixed sensor
       placement        : ``random`` (seeded per run) or ``near_task`` (the devices nearest
                          ``target_task`` -- the ones nearest binding will actually pick)
       target_task      : default: the first task in the workflow
@@ -200,6 +203,7 @@ class AdversaryBase:
         count: int | None = None,
         fraction: float | None = None,
         cells: Sequence[str] | None = None,
+        services: Sequence[str] | None = None,
         placement: Literal["random", "near_task"] = "random",
         target_task: str | None = None,
         actions: Sequence[str] = ("drop",),
@@ -233,6 +237,7 @@ class AdversaryBase:
         DeviceSpecs(**self.reported)  # validate now, not mid-run
         self.count, self.fraction = count, fraction
         self.cells = set(cells) if cells is not None else None
+        self.services = set(services) if services is not None else None
         self.placement, self.target_task = placement, target_task
         self.actions = frozenset(actions)
         self.drop_mode: DropMode = drop_mode
@@ -254,8 +259,12 @@ class AdversaryBase:
 
     def choose(self, registry: Registry, workflow: WorkflowSpec,
                rng: np.random.Generator) -> list[Device]:
+        def offers(d: Device) -> bool:
+            return (self.services is None
+                    or any(s.name in self.services for s in registry.services_of(d.id)))
+
         eligible = sorted((d for d in registry.devices()
-                           if self.cells is None or d.cell_id in self.cells),
+                           if (self.cells is None or d.cell_id in self.cells) and offers(d)),
                           key=lambda d: d.id)
         if self.count is not None:
             n = self.count
@@ -403,7 +412,8 @@ class AttackerLogic:
     def _drop(self, ctx: NodeContext, msg: Message) -> None:
         mode = self.role.drop_mode
         if mode == "fail":
-            reply_to = self.device.peer_id if msg.kind == MsgKind.START_SERVICE else msg.src
+            reply_to = ((msg.payload.get("peer") or self.device.peer_id)
+                        if msg.kind == MsgKind.START_SERVICE else msg.src)
             ctx.send(Message(kind=MsgKind.TASK_RESULT, src=ctx.node_id, dst=reply_to,
                              task_id=msg.task_id, instance=msg.instance,
                              rebind_id=msg.rebind_id,
