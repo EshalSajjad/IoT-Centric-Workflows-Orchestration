@@ -120,8 +120,8 @@ def cmd_run(a: argparse.Namespace) -> int:
             return 2
         if a.duration is not None:
             exp = exp.model_copy(update={"duration_s": a.duration})
-        for s in seeds:
-            sim.run_seed(exp, s, base / f"seed-{s:03d}")
+        workers = a.workers if a.workers is not None else sim.default_workers()
+        sim.run_seeds(exp, seeds, lambda s: base / f"seed-{s:03d}", workers=workers)
         print(f"results in {base}")
         return 0
 
@@ -171,6 +171,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("experiment", type=Path)
     r.add_argument("--seeds", type=int, help="run seeds 0..N-1 (default: from the YAML)")
     r.add_argument("--duration", type=float, help="override duration_s")
+    r.add_argument("--workers", type=int,
+                   help="sim only: seeds run in parallel (default: CPU cores - 1; "
+                        "1 = one after another). Results are the same either way")
     r.add_argument("--out", help="results folder (default: output_dir from the YAML)")
     r.add_argument("--broker", default="localhost:1883",
                    help="live only: host:port of Mosquitto, or 'memory' for no broker")

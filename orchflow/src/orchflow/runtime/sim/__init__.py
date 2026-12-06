@@ -8,6 +8,9 @@ The live runtime can import ``orchflow.runtime.sim.mobility`` to use the same mo
 
 from __future__ import annotations
 
+import os
+from collections.abc import Callable, Iterable
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from orchflow.core.spec import ExperimentSpec, TestbedSpec, WorkflowSpec, load_yaml
@@ -26,4 +29,24 @@ def run_seed(experiment: ExperimentSpec, seed: int, run_dir: str | Path) -> Path
     return path
 
 
-__all__ = ["run_seed"]
+def default_workers() -> int:
+    """One per CPU core, leaving one free so the machine stays usable."""
+    return max(1, (os.cpu_count() or 2) - 1)
+
+
+def run_seeds(experiment: ExperimentSpec, seeds: Iterable[int],
+              run_dir: Callable[[int], str | Path], workers: int = 1) -> list[Path]:
+    """``run_seed`` for every seed, ``workers`` at a time in separate processes.
+
+    Every seed is independent and fully determined by (experiment, seed), so the result of
+    each seed is identical whatever ``workers`` is; only the wall-clock time changes.
+    ``workers=1`` runs them one after another in this process (no pool)."""
+    seeds = list(seeds)
+    dirs = [Path(run_dir(s)) for s in seeds]
+    if workers <= 1 or len(seeds) <= 1:
+        return [run_seed(experiment, s, d) for s, d in zip(seeds, dirs, strict=True)]
+    with ProcessPoolExecutor(max_workers=min(workers, len(seeds))) as pool:
+        return list(pool.map(run_seed, [experiment] * len(seeds), seeds, dirs))
+
+
+__all__ = ["default_workers", "run_seed", "run_seeds"]
