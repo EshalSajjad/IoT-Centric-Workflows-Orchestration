@@ -15,7 +15,9 @@ import argparse
 import csv
 import json
 import math
+import os
 from collections.abc import Callable, Sequence
+from concurrent.futures import Executor, ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -93,6 +95,7 @@ class SweepConfig:
     resume: bool = False
     dry_run: bool = False
     counts: tuple[int, ...] = DEFAULT_COUNTS
+    workers: int = 1  # seeds of a scenario run in parallel; results are the same either way
 
 
 def unit(attack: str) -> str:
@@ -276,6 +279,19 @@ def _measure(path: Path) -> tuple[RunMetrics, int, int, int]:
     return metrics, len(attackers), len(identities), acts
 
 
+def _run_and_measure(
+    simulate: Callable[[ExperimentSpec, int, Path], Path], exp: ExperimentSpec, seed: int,
+    run_path: Path, keep_events: bool,
+) -> tuple[Path, RunMetrics, int, int, int]:
+    """One seed: simulate, read its metrics, then (by default) delete the big event log.
+    Top-level so a process pool can run it."""
+    event_file = Path(simulate(exp, seed, run_path))
+    metrics, attackers, identities, acts = _measure(event_file)
+    if not keep_events:
+        event_file.unlink()  # keep compact CSV, not huge JSONL logs
+    return event_file, metrics, attackers, identities, acts
+
+
 def _seed_row(
     metrics: RunMetrics, workflow: str, attack: str, mode: str,
     level: float, seed: int, n_attackers: int, n_identities: int, n_acts: int,
@@ -428,10 +444,13 @@ def run_sweep(
         print(f"Wrote {len(specifications)} configurations to {config.output / 'configs'}")
         return config.output
 
+    pool: Executor | None = None
     if simulate is None:
         from orchflow.runtime.sim import run_seed
 
         simulate = run_seed
+        if config.workers > 1:  # only the real runner: a test's fake can't be pickled
+            pool = ProcessPoolExecutor(max_workers=config.workers)
     seed_csv = config.output / "per_seed.csv"
     rows = _read_previous(seed_csv) if config.resume else []
     completed = {_key(row) for row in rows}
@@ -451,6 +470,18 @@ def run_sweep(
             for attack in config.attacks:
                 for level in levels(attack, config):
                     exp = specifications[workflow, attack, mode, level]
+                    # simulate this scenario's missing seeds (in parallel with a pool)
+                    todo = [seed for seed in config.seeds
+                            if (workflow, attack, mode, level, seed) not in completed
+                            and not (level == 0 and (workflow, mode, seed) in baseline_cache)]
+                    paths = [config.output / "runs" / workflow / mode /
+                             ("baseline" if level == 0 else attack) /
+                             (_label(level) if level == 0 else _label(level, attack)) /
+                             f"seed-{seed:03d}" for seed in todo]
+                    args = ([simulate] * len(todo), [exp] * len(todo), todo, paths,
+                            [config.keep_events] * len(todo))
+                    measured = dict(zip(todo, pool.map(_run_and_measure, *args) if pool
+                                        else map(_run_and_measure, *args), strict=True))
                     for seed in config.seeds:
                         key = (workflow, attack, mode, level, seed)
                         if key in completed:
@@ -459,12 +490,7 @@ def run_sweep(
                             previous = baseline_cache[workflow, mode, seed]
                             row = {**previous, "attack": attack, "level_unit": unit(attack)}
                         else:
-                            run_path = (config.output / "runs" / workflow / mode /
-                                        ("baseline" if level == 0 else attack) /
-                                        (_label(level) if level == 0 else
-                                         _label(level, attack)) / f"seed-{seed:03d}")
-                            event_file = Path(simulate(exp, seed, run_path))
-                            metrics, attackers, identities, acts = _measure(event_file)
+                            event_file, metrics, attackers, identities, acts = measured[seed]
                             if metrics.seed != seed or metrics.orchestration != mode:
                                 raise ValueError(
                                     f"event log does not match seed/mode: {event_file}"
@@ -473,8 +499,6 @@ def run_sweep(
                                             seed, attackers, identities, acts)
                             if level == 0:
                                 baseline_cache[workflow, mode, seed] = row
-                            if not config.keep_events:
-                                event_file.unlink()  # keep compact CSV, not huge JSONL logs
                         _append_row(seed_csv, row)
                         rows.append(row)
                         completed.add(key)
@@ -482,6 +506,8 @@ def run_sweep(
                     print(f"[{done}/{jobs}] {workflow} {mode.upper()} "
                           f"{attack} {_label(level, attack)}: "
                           f"{len(config.seeds)} seeds", flush=True)
+    if pool is not None:
+        pool.shutdown()
     summary = summarize(rows)
     _write_rows(config.output / "summary.csv", summary, SUMMARY_FIELDS)
     if config.make_plots:
@@ -504,6 +530,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="attacker counts for " + " and ".join(COUNT_ATTACKS) +
                         ", e.g. 0,1,2,3,4,5")
     p.add_argument("--seeds", type=int, default=100, help="number of independent seeds")
+    p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1),
+                   help="seeds run in parallel (default: CPU cores - 1; 1 = one after "
+                        "another). Results are the same either way")
     p.add_argument("--seed-start", type=int, default=0, help="first seed; default 0")
     p.add_argument("--duration-s", type=float, default=3600,
                    help="simulated duration of each seed in seconds")
@@ -543,6 +572,7 @@ def main(argv: list[str] | None = None) -> int:
         resume=args.resume,
         dry_run=args.dry_run,
         counts=tuple(args.counts),
+        workers=args.workers,
     )
     run_sweep(settings)
     return 0
