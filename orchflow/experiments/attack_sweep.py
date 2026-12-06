@@ -30,7 +30,12 @@ from orchflow.metrics.table1 import METRIC_FIELDS, estimate_95
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BASE_DIR = PROJECT_ROOT / "experiments" / "table1"
-DEFAULT_ATTACKS = ("consistent", "intermittent", "strategic", "sybil", "whitewash", "falsify")
+# falsify is left out by default: under nearest binding it changes nothing, and even with
+# --binding qos a 3x slower service still meets the deadline (run it with --attacks falsify).
+DEFAULT_ATTACKS = ("consistent", "intermittent", "strategic", "sybil", "whitewash")
+# One attacker of these already controls several identities, so a fraction saturates
+# (20% sybil = 80 attackers x 4 identities = 100% missed at every level): swept by count.
+COUNT_ATTACKS = ("sybil", "whitewash")
 # The team's installed plug-in is "consistent" for task dropping; "drop" is the
 # shorthand requested in the assignment, and "falsify" is an action, not a plug-in.
 # Both aliases yield a valid existing adversary configuration.
@@ -42,23 +47,32 @@ ATTACK_ALIASES: dict[str, tuple[str, dict[str, Any]]] = {
 DEFAULT_WORKFLOWS = ("plume", "traffic")
 DEFAULT_MODES = ("gom", "lom")
 DEFAULT_PERCENTAGES = (0, 10, 20, 30, 40, 50)
+DEFAULT_COUNTS = (0, 1, 2, 3, 4, 5)
 FOG_SERVICES = {"plume": "plume_service", "traffic": "traffic_flow_service"}
 
 # These are deliberately the *existing* metric names from metrics/compute.py.
 # A 'deadline delay' is lateness BEYOND the deadline, not execution time.
-PLOT_METRICS = {
-    "missed_deadline_pct": ("Missed deadlines (%)", "missed_deadlines"),
-    "mean_miss_delay_s": ("Mean delay beyond deadline (s)", "deadline_delay"),
-    "rebinds": ("Redeployments started per run", "redeployments"),
-    "mean_redeploy_s": ("Mean successful redeployment time (s)", "redeployment_time"),
+# file name -> (y label, [(metric, legend suffix)]): several metrics share a chart
+PLOTS: dict[str, tuple[str, list[tuple[str, str]]]] = {
+    "missed_deadlines": ("Missed deadlines (%)", [("missed_deadline_pct", "")]),
+    "deadline_delay": ("Mean delay beyond deadline (s)", [("mean_miss_delay_s", "")]),
+    # an attacker picked as the replacement can keep a redeployment from finishing
+    "redeployments": ("Redeployments per run",
+                      [("rebinds", " started"), ("completed_rebinds", " completed")]),
+    # Table I's definition: ends at legacy's "done", which differs between GOM and LOM
+    "redeployment_time": ("Mean redeployment time, Table I (s)", [("mean_redeploy_s", "")]),
+    # same definition for both: redeployment started -> task works again
+    "recovery_time": ("Mean recovery time (s)", [("mean_recovery_s", "")]),
+    "detection_time": ("Mean detection time (s)", [("mean_detection_s", "")]),
 }
+UNIT_LABELS = {"pct": "Malicious eligible devices (%)", "attackers": "Attackers"}
 META_FIELDS = (
-    "workflow", "attack", "orchestration", "fraction_pct", "seed",
+    "workflow", "attack", "orchestration", "level", "level_unit", "seed",
     "physical_attackers", "attacking_identities", "malicious_actions",
 )
 SEED_FIELDS = (*META_FIELDS, *METRIC_FIELDS)
 SUMMARY_FIELDS = (
-    "workflow", "attack", "orchestration", "fraction_pct", "metric",
+    "workflow", "attack", "orchestration", "level", "level_unit", "metric",
     "n", "mean", "lower_95", "upper_95",
 )
 
@@ -78,6 +92,28 @@ class SweepConfig:
     make_plots: bool = True
     resume: bool = False
     dry_run: bool = False
+    counts: tuple[int, ...] = DEFAULT_COUNTS
+
+
+def unit(attack: str) -> str:
+    """How an attack's concentration is swept: % of eligible devices, or attackers."""
+    return "attackers" if attack in COUNT_ATTACKS else "pct"
+
+
+def levels(attack: str, config: SweepConfig) -> tuple[float, ...]:
+    return (tuple(float(c) for c in config.counts) if unit(attack) == "attackers"
+            else config.fractions_pct)
+
+
+def counts(value: str) -> tuple[int, ...]:
+    """Parse attacker counts: 0,1,2,3,4,5."""
+    try:
+        numbers = tuple(int(s.strip()) for s in value.split(","))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("counts must be comma-separated integers") from exc
+    if not numbers or any(n < 0 for n in numbers) or len(set(numbers)) != len(numbers):
+        raise argparse.ArgumentTypeError("counts must be unique and nonnegative")
+    return tuple(sorted(numbers))
 
 
 def percentages(value: str) -> tuple[float, ...]:
@@ -103,13 +139,14 @@ def load_attack_params(path: Path | None) -> dict[str, dict[str, Any]]:
     ):
         raise ValueError("--attack-params must be a YAML map of attack names to param maps")
     for label, values in raw.items():
-        if "fraction" in values or "count" in values:
+        if "fraction" in values or "count" in values:  # the sweep owns these
             raise ValueError(f"{label}: do not override fraction/count in attack params")
     return raw
 
 
-def _label(percent: float) -> str:
-    return format(percent, "g")
+def _label(level: float, attack: str | None = None) -> str:
+    text = format(level, "g")
+    return text if attack is None else text + ("pct" if unit(attack) == "pct" else "att")
 
 
 def _configuration(
@@ -118,16 +155,16 @@ def _configuration(
     workflow: str,
     attack: str,
     mode: str,
-    percent: float,
+    level: float,
     config: SweepConfig,
 ) -> ExperimentSpec:
-    """Derive one *validated* experiment from the team's official Table I YAML."""
+    """Derive one *validated* experiment from the team's official Table I YAML.
+    ``level`` is a percentage, or a number of attackers for COUNT_ATTACKS."""
     attacker = None
-    if percent > 0:
+    if level > 0:
         # Restrict the denominator to deployed fog-service candidates. Fixed sensors
         # are never watched in this testbed, so attacking them gives misleading results.
         params: dict[str, Any] = {
-            "fraction": percent / 100.0,
             "placement": config.placement,
             "services": [FOG_SERVICES[workflow]],
             "actions": ["drop"],
@@ -137,11 +174,15 @@ def _configuration(
         params.update(config.attacker_params.get("common", {}))
         params.update(preset)
         params.update(config.attacker_params.get(attack, {}))
-        params["fraction"] = percent / 100.0  # sweep always owns the concentration
+        # the sweep always owns the concentration
+        if unit(attack) == "attackers":
+            params["count"] = int(level)
+        else:
+            params["fraction"] = level / 100.0
         attacker = PluginRef(name=plugin_name, params=params)
     return template.model_copy(
         update={
-            "name": f"attack-sweep-{workflow}-{mode}-{attack}-{_label(percent)}pct",
+            "name": f"attack-sweep-{workflow}-{mode}-{attack}-{_label(level, attack)}",
             "runtime": "sim",
             "orchestration": PluginRef(name=mode),
             "binding": PluginRef(name=config.binding) if config.binding else template.binding,
@@ -179,6 +220,7 @@ def _manifest(config: SweepConfig, templates: dict[tuple[str, str], ExperimentSp
         "attacks": list(config.attacks),
         "workflows": list(config.workflows),
         "fractions_pct": list(config.fractions_pct),
+        "counts": list(config.counts),
         "seeds": list(config.seeds),
         "duration_s": config.duration_s,
         "placement": config.placement,
@@ -201,7 +243,8 @@ def _write_rows(file: Path, rows: Sequence[dict[str, Any]], fields: Sequence[str
 
 def _append_row(file: Path, row: dict[str, Any]) -> None:
     with file.open("a", encoding="utf-8", newline="") as handle:
-        csv.DictWriter(handle, fieldnames=SEED_FIELDS).writerow(row)
+        writer: csv.DictWriter[str] = csv.DictWriter(handle, fieldnames=SEED_FIELDS)
+        writer.writerow(row)
 
 
 def _read_previous(file: Path) -> list[dict[str, Any]]:
@@ -210,7 +253,7 @@ def _read_previous(file: Path) -> list[dict[str, Any]]:
     with file.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     for row in rows:
-        row["fraction_pct"] = float(row["fraction_pct"])
+        row["level"] = float(row["level"])
         row["seed"] = int(row["seed"])
         for field in ("physical_attackers", "attacking_identities", "malicious_actions"):
             row[field] = int(row[field])
@@ -221,7 +264,7 @@ def _read_previous(file: Path) -> list[dict[str, Any]]:
 
 def _key(row: dict[str, Any]) -> tuple[str, str, str, float, int]:
     return (str(row["workflow"]), str(row["attack"]),
-            str(row["orchestration"]), float(row["fraction_pct"]), int(row["seed"]))
+            str(row["orchestration"]), float(row["level"]), int(row["seed"]))
 
 
 def _measure(path: Path) -> tuple[RunMetrics, int, int, int]:
@@ -235,13 +278,14 @@ def _measure(path: Path) -> tuple[RunMetrics, int, int, int]:
 
 def _seed_row(
     metrics: RunMetrics, workflow: str, attack: str, mode: str,
-    percent: float, seed: int, n_attackers: int, n_identities: int, n_acts: int,
+    level: float, seed: int, n_attackers: int, n_identities: int, n_acts: int,
 ) -> dict[str, Any]:
     return {
         "workflow": workflow,
         "attack": attack,
         "orchestration": mode,
-        "fraction_pct": percent,
+        "level": level,
+        "level_unit": unit(attack),
         "seed": seed,
         "physical_attackers": n_attackers,
         "attacking_identities": n_identities,
@@ -255,25 +299,25 @@ def summarize(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[tuple[str, str, str, float], list[dict[str, Any]]] = {}
     for row in rows:
         key = (str(row["workflow"]), str(row["attack"]),
-               str(row["orchestration"]), float(row["fraction_pct"]))
+               str(row["orchestration"]), float(row["level"]))
         groups.setdefault(key, []).append(row)
     result: list[dict[str, Any]] = []
-    for (workflow, attack, mode, fraction), entries in sorted(groups.items()):
+    for (workflow, attack, mode, level), entries in sorted(groups.items()):
         if len({int(e["seed"]) for e in entries}) != len(entries):
-            raise ValueError(f"duplicate seed in {workflow}/{attack}/{mode}/{fraction}")
+            raise ValueError(f"duplicate seed in {workflow}/{attack}/{mode}/{level}")
         for metric in (*METRIC_FIELDS, "physical_attackers", "attacking_identities",
                        "malicious_actions"):
             estimate = estimate_95(e.get(metric) for e in entries)
             result.append({
                 "workflow": workflow, "attack": attack, "orchestration": mode,
-                "fraction_pct": fraction, "metric": metric,
+                "level": level, "level_unit": unit(attack), "metric": metric,
                 **asdict(estimate),
             })
     return result
 
 
 def plot_results(summary: Sequence[dict[str, Any]], output: Path) -> int:
-    """GOM vs LOM with 95% confidence bars; one chart per attack/workflow/metric."""
+    """GOM vs LOM with 95% confidence bars; one chart per attack/workflow/entry of PLOTS."""
     import matplotlib
 
     matplotlib.use("Agg")  # works on a headless CI runner or a Windows laptop
@@ -282,20 +326,22 @@ def plot_results(summary: Sequence[dict[str, Any]], output: Path) -> int:
     n_plots = 0
     pairs = sorted({(str(row["workflow"]), str(row["attack"])) for row in summary})
     for workflow, attack in pairs:
-        for metric, (label, filename) in PLOT_METRICS.items():
+        for filename, (label, series) in PLOTS.items():
             fig, ax = plt.subplots(figsize=(8, 5))
             has_points = False
-            for mode in DEFAULT_MODES:
+            for (mode, color), (metric, suffix) in (
+                    (m, s) for m in zip(DEFAULT_MODES, ("C0", "C1"), strict=True)
+                    for s in series):
                 selected = sorted(
                     (row for row in summary if row["workflow"] == workflow
                      and row["attack"] == attack and row["orchestration"] == mode
                      and row["metric"] == metric and row["mean"] is not None),
-                    key=lambda row: float(row["fraction_pct"]),
+                    key=lambda row: float(row["level"]),
                 )
                 if not selected:
                     continue
                 has_points = True
-                xs = [float(row["fraction_pct"]) for row in selected]
+                xs = [float(row["level"]) for row in selected]
                 ys = [float(row["mean"]) for row in selected]
                 low = [max(0.0, y - float(row["lower_95"]))
                        if row["lower_95"] is not None else 0.0
@@ -303,15 +349,17 @@ def plot_results(summary: Sequence[dict[str, Any]], output: Path) -> int:
                 high = [max(0.0, float(row["upper_95"]) - y)
                         if row["upper_95"] is not None else 0.0
                         for row, y in zip(selected, ys, strict=True)]
+                dashed = suffix != series[0][1]  # second series of a chart: dashed
                 ax.errorbar(xs, ys, yerr=[low, high], marker="o", capsize=3,
-                            linewidth=1.8, label=mode.upper())
+                            linewidth=1.8, color=color, linestyle="--" if dashed else "-",
+                            label=mode.upper() + suffix)
             ax.set_title(f"{workflow.title()} / {attack}: {label}")
-            ax.set_xlabel("Malicious eligible devices (%)")
+            ax.set_xlabel(UNIT_LABELS[unit(attack)])
             ax.set_ylabel(label)
-            ax.set_xticks(sorted({float(row["fraction_pct"]) for row in summary
+            ax.set_xticks(sorted({float(row["level"]) for row in summary
                                   if row["workflow"] == workflow
                                   and row["attack"] == attack}))
-            if metric == "missed_deadline_pct":
+            if filename == "missed_deadlines":
                 ax.set_ylim(0, 100)
             ax.grid(alpha=0.25)
             if has_points:
@@ -366,14 +414,14 @@ def run_sweep(
     for workflow in config.workflows:
         for mode in DEFAULT_MODES:
             for attack in config.attacks:
-                for percent in config.fractions_pct:
-                    key = (workflow, attack, mode, percent)
+                for level in levels(attack, config):
+                    key = (workflow, attack, mode, level)
                     exp = _configuration(templates[workflow, mode], workflow=workflow,
-                                         attack=attack, mode=mode, percent=percent,
+                                         attack=attack, mode=mode, level=level,
                                          config=config)
                     specifications[key] = exp
                     conf = config.output / "configs" / workflow / mode / attack / (
-                        f"{_label(percent)}pct.yaml"
+                        f"{_label(level, attack)}.yaml"
                     )
                     _write_yaml(exp, conf)
     if config.dry_run:
@@ -393,36 +441,37 @@ def run_sweep(
     # Every attack shares the SAME clean baseline for a workflow/mode/seed.
     baseline_cache: dict[tuple[str, str, int], dict[str, Any]] = {}
     for row in rows:
-        if float(row["fraction_pct"]) == 0.0:
+        if float(row["level"]) == 0.0:
             baseline_cache[row["workflow"], row["orchestration"], int(row["seed"])] = row
 
     jobs = len(specifications) * len(config.seeds)
     done = len(completed)
     for workflow in config.workflows:
         for mode in DEFAULT_MODES:
-            for percent in config.fractions_pct:
-                for attack in config.attacks:
-                    exp = specifications[workflow, attack, mode, percent]
+            for attack in config.attacks:
+                for level in levels(attack, config):
+                    exp = specifications[workflow, attack, mode, level]
                     for seed in config.seeds:
-                        key = (workflow, attack, mode, percent, seed)
+                        key = (workflow, attack, mode, level, seed)
                         if key in completed:
                             continue
-                        if percent == 0 and (workflow, mode, seed) in baseline_cache:
+                        if level == 0 and (workflow, mode, seed) in baseline_cache:
                             previous = baseline_cache[workflow, mode, seed]
-                            row = {**previous, "attack": attack}
+                            row = {**previous, "attack": attack, "level_unit": unit(attack)}
                         else:
                             run_path = (config.output / "runs" / workflow / mode /
-                                        ("baseline" if percent == 0 else attack) /
-                                        f"{_label(percent)}pct" / f"seed-{seed:03d}")
+                                        ("baseline" if level == 0 else attack) /
+                                        (_label(level) if level == 0 else
+                                         _label(level, attack)) / f"seed-{seed:03d}")
                             event_file = Path(simulate(exp, seed, run_path))
                             metrics, attackers, identities, acts = _measure(event_file)
                             if metrics.seed != seed or metrics.orchestration != mode:
                                 raise ValueError(
                                     f"event log does not match seed/mode: {event_file}"
                                 )
-                            row = _seed_row(metrics, workflow, attack, mode, percent,
+                            row = _seed_row(metrics, workflow, attack, mode, level,
                                             seed, attackers, identities, acts)
-                            if percent == 0:
+                            if level == 0:
                                 baseline_cache[workflow, mode, seed] = row
                             if not config.keep_events:
                                 event_file.unlink()  # keep compact CSV, not huge JSONL logs
@@ -431,7 +480,7 @@ def run_sweep(
                         completed.add(key)
                         done += 1
                     print(f"[{done}/{jobs}] {workflow} {mode.upper()} "
-                          f"{attack} {_label(percent)}%: "
+                          f"{attack} {_label(level, attack)}: "
                           f"{len(config.seeds)} seeds", flush=True)
     summary = summarize(rows)
     _write_rows(config.output / "summary.csv", summary, SUMMARY_FIELDS)
@@ -451,6 +500,9 @@ def build_parser() -> argparse.ArgumentParser:
                    choices=DEFAULT_WORKFLOWS)
     p.add_argument("--fractions", type=percentages, default=DEFAULT_PERCENTAGES,
                    help="comma-separated PERCENTAGES, e.g. 0,10,20,30,40,50")
+    p.add_argument("--counts", type=counts, default=DEFAULT_COUNTS,
+                   help="attacker counts for " + " and ".join(COUNT_ATTACKS) +
+                        ", e.g. 0,1,2,3,4,5")
     p.add_argument("--seeds", type=int, default=100, help="number of independent seeds")
     p.add_argument("--seed-start", type=int, default=0, help="first seed; default 0")
     p.add_argument("--duration-s", type=float, default=3600,
@@ -490,6 +542,7 @@ def main(argv: list[str] | None = None) -> int:
         make_plots=not args.no_plots,
         resume=args.resume,
         dry_run=args.dry_run,
+        counts=tuple(args.counts),
     )
     run_sweep(settings)
     return 0

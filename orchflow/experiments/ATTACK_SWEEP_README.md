@@ -1,7 +1,8 @@
 # Automated attack-concentration sweep (Task 2 extension)
 
 This script evaluates how each adversary changes **GOM vs LOM** performance as the
-percentage of malicious eligible compute devices increases from **0% to 50%**. It uses
+percentage of malicious eligible compute devices increases from **0% to 50%** (Sybil and
+whitewash: as the number of attackers increases from **0 to 5**, see below). It uses
 only the already-integrated Orchflow APIs: `ExperimentSpec`, `orchflow.runtime.sim.run_seed`,
 existing adversary plug-ins, shared `events.jsonl` and Table I metrics. No changes to
 `core/`, `policies/`, `adversary/`, the MQTT runtime, or the CLI are needed.
@@ -12,7 +13,7 @@ From the **inner `orchflow/` folder** on Windows PowerShell:
 
 ```powershell
 uv sync --all-extras --python 3.12
-uv run pytest -q experiments/test_attack_sweep.py
+uv run pytest -q tests/test_attack_sweep.py
 uv run python experiments/attack_sweep.py --attacks consistent --workflows plume --seeds 2 --duration-s 120
 ```
 
@@ -32,11 +33,11 @@ calibration and attack configuration:
 uv run python experiments/attack_sweep.py --seeds 100 --duration-s 3600
 ```
 
-By default this evaluates plume and traffic, both modes, and six named attack
-variants: `consistent`, `intermittent`, `strategic`, `sybil`, `whitewash`, and
-`falsify` (metric falsification). This is potentially **12,400 full simulation
-executions** (the shared 0% baseline is run only once per workflow and mode, not once
-per attack). Perform short tests or select a subset first:
+By default this evaluates plume and traffic, both modes, and five attackers:
+`consistent`, `intermittent`, `strategic`, `sybil` and `whitewash`. This is **10,400
+full simulation executions** (2 workflows × 2 modes × 100 seeds × 26 scenarios; the shared
+0% baseline is run only once per workflow and mode, not once per attack). Perform short
+tests or select a subset first:
 
 ```powershell
 uv run python experiments/attack_sweep.py --attacks consistent intermittent --workflows traffic --seeds 3 --duration-s 300
@@ -71,9 +72,24 @@ via `--attacks NAME` without changing this script.
 - Defaults: nearest binding, `[drop]`, `drop_mode: vanish`. Use `--binding qos`
   to test falsified QoS affecting *selection*; under nearest, QoS lies do not
   affect binding preference, though slower *actual* execution can affect outcomes.
-- `--attack-params experiments/attack_sweep_params.example.yaml` allows
-  attack-specific settings (e.g., drop probability and number of Sybil identities).
-  Do not provide `fraction` or `count` in this file; the sweep controls those.
+- **Sybil and whitewash are swept by attacker count** (`--counts 0,1,2,3,4,5`), not by
+  fraction: one attacker already controls several identities, so even 20% (80 attackers
+  × 4 identities) misses 100% of deadlines at every level. Their rows have
+  `level_unit: attackers`; the others `pct`.
+- `falsify` is not in the default list: under nearest binding it changes nothing, and
+  with `--binding qos` attackers are picked more often but a 3× slower service still
+  meets the deadline (plume: 28.9% → 30.0% missed at 20%). Run it explicitly with
+  `--attacks falsify --binding qos`.
+- `--attack-params my_params.yaml` allows attack-specific settings (keep the file outside
+  `experiments/`, where every YAML must be an experiment). Do not provide `fraction` or
+  `count`; the sweep controls those. Defaults are in `docs/adversary.md`. Example:
+
+  ```yaml
+  common: {drop_mode: vanish, vanish_s: 180}
+  intermittent: {drop_probability: 0.3}
+  sybil: {identities: 4}
+  whitewash: {identities: 4, lifetime_s: 900}
+  ```
 - Each generated YAML uses **absolute paths** to the workflow/testbed for local
   reproducibility. Results/manifest also records experiment parameters. Recreate
   configs after transferring to a different computer.
@@ -92,12 +108,21 @@ plots/plume/*.svg         # vector equivalents, for research reports
 plots/traffic/*           # matching traffic figures
 ```
 
-Each attack/workflow gets **four graphs**: missed-deadline percentage, mean
-lateness beyond deadline (seconds), *number of rebinds started*, and mean
-successful redeployment duration (seconds). The first three are directly
-assigned; the fourth disambiguates the paper's *redeployment time* from the
-count of redeployments. CSV also contains communication overhead and other
-existing Table I metrics.
+Each attack/workflow gets **six graphs**:
+
+- `missed_deadlines`: missed-deadline percentage
+- `deadline_delay`: mean lateness beyond the deadline (seconds)
+- `redeployments`: redeployments **started** (solid) and **completed** (dashed). An
+  attacker picked as the replacement can keep a redeployment from ever finishing.
+- `redeployment_time`: Table I's redeployment time. It ends where legacy said "done",
+  which differs: GOM at the replacement's first response, LOM once it is deployed, so
+  GOM and LOM aren't directly comparable here.
+- `recovery_time`: redeployment started until the task's next fully successful
+  instance. Same definition for GOM and LOM.
+- `detection_time`: device gone (left, or an attacker dropped) until the redeployment
+  started.
+
+CSV also contains communication overhead and the other Table I metrics.
 
 Raw event logs can become enormous for 100 seeds. By default `events.jsonl` is
 **deleted only after its metrics have been successfully extracted**. Use
