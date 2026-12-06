@@ -72,7 +72,7 @@ Parameters (`orchestration.params` in the experiment YAML), defaults = legacy:
 |---|---|---|---|
 | `check_interval_s` | 120 | 30 | how often the peer checks |
 | `heartbeat_timeout_s` | 120 | 120 | silence after which a device has left |
-| `heartbeat_s` | 60 | 60 | device heartbeat period (not in source, see D2) |
+| `heartbeat_s` | 110 | 60 | device heartbeat period (GOM: `end-device.jar`, `Mobility_IoT`; LOM has no heartbeat in legacy, see D2, D3) |
 | `monitor` | `deployable` | `deployable` | `all` = watch every binding (NOT legacy) |
 
 **What moves with a redeployment.** Legacy replaces the departed device's IP **everywhere in
