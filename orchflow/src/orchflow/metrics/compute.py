@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from orchflow.core.events import (
+    AttackPerformed,
+    DeviceLeft,
     Event,
     MessageSent,
     RebindEnded,
@@ -39,6 +41,11 @@ class RunMetrics:
     overhead_messages: int
     overhead_per_rebind: float | None
     total_messages: int
+    # Not in Table I. Same definition for GOM and LOM, unlike mean_redeploy_s, whose end
+    # point follows legacy and differs (GOM: replacement's first response, LOM: deployed).
+    mean_detection_s: float | None = None  # device gone -> redeployment started
+    recovered_rebinds: int = 0
+    mean_recovery_s: float | None = None  # redeployment started -> task works again
 
 
 def compute_metrics(
@@ -73,6 +80,7 @@ def compute_metrics(
     finished: dict[tuple[str, str, int], list[TaskInstanceEnded]] = {}
     rebind_starts: dict[str, RebindStarted] = {}
     rebind_ends: dict[str, RebindEnded] = {}
+    gone: dict[str, list[float]] = {}  # device -> times it stopped serving
 
     for event in log:
         if isinstance(event, TaskInstanceStarted) and included(event.task_id):
@@ -91,8 +99,12 @@ def compute_metrics(
             rebind_starts[event.rebind_id] = event
         elif isinstance(event, RebindEnded):
             rebind_ends[event.rebind_id] = event
+        elif isinstance(event, DeviceLeft) or (
+                isinstance(event, AttackPerformed) and event.action == "drop"):
+            gone.setdefault(event.device_id, []).append(event.t)
 
     missed, miss_delays = 0, []
+    ok_ends: dict[str, list[float]] = {}  # task -> end times of fully successful instances
     for key, start in opened.items():
         results = finished.get(key)
         if not results:
@@ -103,6 +115,8 @@ def compute_metrics(
         if any(item.t < start.t for item in results):
             raise ValueError(f"task {key} ended before it started")
         last_end = max(item.t for item in results)
+        if all(item.ok for item in results):
+            ok_ends.setdefault(start.task_id, []).append(last_end)
         late_s = max(0.0, last_end - start.deadline_at) if start.deadline_at is not None else 0.0
         if not all(item.ok for item in results) or late_s > 0:
             missed += 1
@@ -119,6 +133,22 @@ def compute_metrics(
         if duration < 0:
             raise ValueError(f"rebind {rebind_id} ended before it started")
         redeploy_durations.append(duration)
+
+    # Detection: from the failed device's last departure (or attacker drop) up to the start
+    # of the redeployment. Recovery: from that start to the first instance of the task that
+    # fully succeeds after the redeployment ended. Live: these compare clocks of different
+    # processes, which start together to within the broker's latency.
+    detections, recoveries = [], []
+    for rebind_id, start in rebind_starts.items():
+        before = [t for t in gone.get(start.failed_device_id, ()) if t <= start.t]
+        if before:
+            detections.append(start.t - max(before))
+        finish = rebind_ends.get(rebind_id)
+        if finish is None or not finish.ok:
+            continue
+        after = [t for t in ok_ends.get(start.task_id, ()) if t >= finish.t]
+        if after:
+            recoveries.append(min(after) - start.t)
 
     messages = [e for e in log if isinstance(e, MessageSent)]
     if measured is not None:
@@ -144,6 +174,9 @@ def compute_metrics(
         overhead_messages=overhead,
         overhead_per_rebind=overhead / n_rebinds if n_rebinds else None,
         total_messages=len(messages),
+        mean_detection_s=sum(detections) / len(detections) if detections else None,
+        recovered_rebinds=len(recoveries),
+        mean_recovery_s=sum(recoveries) / len(recoveries) if recoveries else None,
     )
 
 

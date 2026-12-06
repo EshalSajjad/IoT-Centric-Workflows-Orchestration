@@ -19,6 +19,11 @@ def test_sample_events_match_documented_table1_answers(tmp_path):
     assert metrics.mean_redeploy_s == pytest.approx(3.0)
     assert metrics.overhead_messages == 8
     assert metrics.total_messages == 14
+    # left at 115, detected at 115; first good result after the rebind (ended 118) is
+    # instance 2 at 122 (late, but the task works again)
+    assert metrics.mean_detection_s == pytest.approx(0.0)
+    assert metrics.recovered_rebinds == 1
+    assert metrics.mean_recovery_s == pytest.approx(7.0)
     event_path = tmp_path / "events.jsonl"
     write_events(event_path, sample_events())
     assert compute_from_file(event_path) == metrics

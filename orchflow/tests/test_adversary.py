@@ -192,3 +192,20 @@ def test_live_whitewash_presence(tmp_path: Path) -> None:
     assert [e.device_id for e in events if isinstance(e, DeviceLeft)] == [att]
     joins = [x for x in events if isinstance(x, DeviceJoined) and x.device_id == f"{att}-w1"]
     assert len(joins) == 1 and joins[0].t >= 0.45
+
+
+def test_near_task_aims_at_slots() -> None:
+    """Traffic binds at each intersection (slot_locations), not at the task's centre."""
+    base = load_yaml(ROOT / "experiments" / "table1" / "traffic_gom_exponential.yaml",
+                     ExperimentSpec)
+    wf = load_yaml(base.workflow, WorkflowSpec)
+    tb = load_yaml(base.testbed, TestbedSpec)
+    e = base.model_copy(update={"duration_s": 600, "adversary": PluginRef(
+        name="consistent", params={**NEAR, "services": ["traffic_flow_service"]})})
+    events = run_simulation(e, wf, build_registry(tb, wf), seed=0).events
+    assert any(isinstance(x, AttackPerformed) for x in events)
+    sybil = attach(e.model_copy(update={"adversary": PluginRef(
+        name="sybil", params={"count": 1, "identities": 4})}), wf, build_registry(tb, wf), 0)
+    assert sybil is not None
+    fakes = [d for d in sybil.registry.devices() if "-s" in d.id]
+    assert len({d.cell_id for d in fakes}) == 3  # one per intersection's cell

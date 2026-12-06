@@ -57,6 +57,9 @@ METRIC_FIELDS = (
     "overhead_messages",
     "overhead_per_rebind",
     "total_messages",
+    "mean_detection_s",
+    "recovered_rebinds",
+    "mean_recovery_s",
 )
 
 
