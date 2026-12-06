@@ -182,7 +182,9 @@ class GomProtocol:
     name = "gom"
 
     def __init__(self, **params: Any) -> None:
-        self.params = Params(**params)
+        # legacy GOM device sends "I am Alive" every 110 s (end-device.jar, Mobility_IoT.run:
+        # Thread.sleep(110000)); see deviations D2
+        self.params = Params(**{"heartbeat_s": 110.0, **params})
 
     def coordinator(self) -> NodeLogic:
         return GomCoordinator(self.params)

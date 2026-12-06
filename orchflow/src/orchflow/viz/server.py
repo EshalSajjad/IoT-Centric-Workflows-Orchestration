@@ -28,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from orchflow.adversary import attach
+from orchflow.core import plugins
 from orchflow.core.messages import Message
 from orchflow.runtime.live.agent import (
     LiveAgent,
@@ -139,7 +140,10 @@ async def run_dashboard(experiment: Path, *, broker: str = "memory", port: int =
     attack = attach(exp, wf, build_registry(testbed, wf), seed)
     registry = build_registry(testbed, wf) if attack is None else attack.registry
     nodes = select_nodes("all", registry)
-    heartbeat = float(exp.orchestration.params.get("heartbeat_s", 60.0))
+    # the protocol's own default (GOM 110 s, LOM 60 s), unless the YAML overrides it
+    params = getattr(plugins.create("orchestration", exp.orchestration), "params", None)
+    heartbeat = float(getattr(params, "heartbeat_s", None)
+                      or exp.orchestration.params.get("heartbeat_s", 60.0))
     # the dashboard's own copy (it tracks availability itself), with the same attackers
     shown = attach(exp, wf, build_registry(testbed, wf), seed)
     state = DashboardState(wf, build_registry(testbed, wf) if shown is None else shown.registry,
