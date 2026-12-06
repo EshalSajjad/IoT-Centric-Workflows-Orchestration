@@ -19,7 +19,7 @@ from orchflow.core.interfaces import Registry
 from orchflow.core.models import Device
 from orchflow.core.plugins import register
 from orchflow.core.spec import WorkflowSpec
-from orchflow.policies.common import task_peer
+from orchflow.policies.common import slot_peer
 
 
 def _fixed(kwargs: dict[str, Any], behaviour: str) -> dict[str, Any]:
@@ -60,7 +60,8 @@ class Sybil(AdversaryBase):
     the whole run (one machine, no mobility) and all misbehave per ``behaviour``.
 
     identity_location: ``target`` (default) -- report a location next to the target task, in
-    its cell, so nearest binding prefers them; ``attacker`` -- next to the real device."""
+    its cell (spread over its slots, e.g. traffic's intersections), so nearest binding prefers
+    them; ``attacker`` -- next to the real device."""
 
     name = "sybil"
 
@@ -80,9 +81,10 @@ class Sybil(AdversaryBase):
         out: list[tuple[Device, Presence | None]] = [(attacker, always)]
         task = self.target(workflow)
         for k in range(1, self.n_identities):
-            if self.identity_location == "target":
-                ident = identity(attacker, f"s{k}", location=near(task.location, k),
-                                 peer=task_peer(registry, task))
+            if self.identity_location == "target":  # spread over the task's slots
+                slot = (k - 1) % task.parallel_instances
+                ident = identity(attacker, f"s{k}", location=near(task.slot_location(slot), k),
+                                 peer=slot_peer(registry, task, slot))
             else:
                 ident = identity(attacker, f"s{k}", location=near(attacker.location, k))
             out.append((ident, always))

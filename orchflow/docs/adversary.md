@@ -34,7 +34,7 @@ Tests: `tests/test_adversary.py`.
 | `consistent` | always |
 | `intermittent` | each request with probability `drop_probability` (default 0.3) |
 | `strategic` | honest for the first `warmup` requests (10), then as often as possible while never exceeding `max_rate` (0.2) drops in any `window` (10) of its requests, i.e. just under a failure-rate detector |
-| `sybil` | one attacker, `identities` (4) devices at once. The fake ones report a location next to the target task (`identity_location: target`, the default) or next to the attacker (`attacker`). Registration is unauthenticated, so nearest binding prefers them. They don't move. |
+| `sybil` | one attacker, `identities` (4) devices at once. The fake ones report a location next to the target task, spread over its slots (traffic's intersections) (`identity_location: target`, the default) or next to the attacker (`attacker`). Registration is unauthenticated, so nearest binding prefers them. They don't move. |
 | `whitewash` | one attacker, `identities` (4) devices one after another: each lives `lifetime_s` (900 s), then vanishes for good, and a "new" device joins at the same place with a clean record |
 
 `sybil` and `whitewash` drop according to `behaviour: consistent | intermittent | strategic`
@@ -47,7 +47,7 @@ Tests: `tests/test_adversary.py`.
 | `count` / `fraction` | 10 % | number of attackers (fraction of eligible devices, at least 1) |
 | `cells` | all | only devices in these cells can be attackers |
 | `services` | all | only devices offering one of these services can be attackers. In the paper testbed the devices nearest a task are fixed sensors that nobody watches, so a vanishing sensor is never redeployed; use `[plume_service]` / `[traffic_flow_service]` to attack the deployed service |
-| `placement` | `random` | `random` (seeded per run) or `near_task`: the devices nearest `target_task`, i.e. the ones nearest binding actually picks |
+| `placement` | `random` | `random` (seeded per run) or `near_task`: the devices nearest `target_task` (or any of its slots), i.e. the ones nearest binding actually picks |
 | `target_task` | first task | the task `near_task` and Sybil placement aim at |
 | `actions` | `[drop]` | `drop` (task dropping) and/or `falsify` (metric falsification) |
 | `drop_mode` | `vanish` | see below |
@@ -81,7 +81,16 @@ are never seen by honest nodes:
 - `attacker_assigned`: once per attacking identity (`device_id`, the physical `attacker`, `attack`)
 - `attack_performed`: each malicious act (`action`: `drop` or `underperform`, plus `task_id`, `instance`)
 
-Table I metrics (`orchflow table1`) work unchanged on attack runs.
+Table I metrics (`orchflow table1`) work unchanged on attack runs. Three extra columns
+compare GOM and LOM fairly (Table I's redeployment time ends where legacy said "done": GOM at
+the replacement's first response, LOM once it is deployed, before it is started):
+
+- `mean_detection_s`: the device stopped serving (left, or an attacker dropped) until its
+  redeployment started
+- `mean_recovery_s`: redeployment started until the task's next fully successful instance
+- `recovered_rebinds`: redeployments followed by one. Compare with `rebinds` and
+  `completed_rebinds`: an attacker picked as the replacement can make a "done" redeployment
+  that never recovers the task.
 
 ## Smoke numbers (plume, GOM, nearest, 3 seeds × 60 min, not final results)
 

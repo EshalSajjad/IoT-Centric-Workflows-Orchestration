@@ -181,7 +181,8 @@ class AdversaryBase:
                          all), e.g. [plume_service] to attack the deployed service rather
                          than a fixed sensor
       placement        : ``random`` (seeded per run) or ``near_task`` (the devices nearest
-                         ``target_task`` -- the ones nearest binding will actually pick)
+                         ``target_task``, or any of its slots -- the ones nearest binding
+                         will actually pick)
       target_task      : default: the first task in the workflow
     What they do
       actions          : any of ``drop``, ``falsify`` (default: [drop])
@@ -273,9 +274,11 @@ class AdversaryBase:
             if self.fraction == 0:
                 n = 0
         n = min(n, len(eligible))
-        if self.placement == "near_task":
-            where = self.target(workflow).location
-            return sorted(eligible, key=lambda d: (d.location.distance_m(where), d.id))[:n]
+        if self.placement == "near_task":  # nearest any place the task binds (each slot)
+            task = self.target(workflow)
+            slots = [task.slot_location(i) for i in range(task.parallel_instances)]
+            return sorted(eligible, key=lambda d: (min(d.location.distance_m(w) for w in slots),
+                                                   d.id))[:n]
         picks = rng.choice(len(eligible), size=n, replace=False) if n else []
         return sorted((eligible[int(i)] for i in picks), key=lambda d: d.id)
 
