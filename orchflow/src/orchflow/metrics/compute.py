@@ -23,6 +23,7 @@ from orchflow.core.events import (
     TaskInstanceStarted,
     read_events,
 )
+from orchflow.core.messages import MsgKind
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,11 @@ def compute_metrics(
     rebind_starts: dict[str, RebindStarted] = {}
     rebind_ends: dict[str, RebindEnded] = {}
     gone: dict[str, list[float]] = {}  # device -> times it stopped serving
+    # Which peer ran each instance: the coordinator starts an instance and then sends its
+    # TASK_ASSIGN to the peer of the instance's slot (policies/common.py, CoordinatorBase).
+    # Parallel tasks (traffic: one slot per intersection) have a different peer per slot.
+    instance_peer: dict[tuple[str, str, int], str] = {}
+    unassigned: dict[tuple[str, str], list[tuple[str, str, int]]] = {}  # (coord, task) -> keys
 
     for event in log:
         if isinstance(event, TaskInstanceStarted) and included(event.task_id):
@@ -88,6 +94,11 @@ def compute_metrics(
             if key in opened:
                 raise ValueError(f"duplicate task instance start: {key}")
             opened[key] = event
+            unassigned.setdefault((event.node, event.task_id), []).append(key)
+        elif (isinstance(event, MessageSent) and event.kind == MsgKind.TASK_ASSIGN
+              and event.rebind_id is None and event.task_id is not None
+              and unassigned.get((event.src, event.task_id))):
+            instance_peer[unassigned[(event.src, event.task_id)].pop(0)] = event.dst
         elif isinstance(event, TaskInstanceEnded) and included(event.task_id):
             key = event.node, event.task_id, event.instance
             # A fan-out protocol may issue several results for one task instance.
@@ -105,6 +116,7 @@ def compute_metrics(
 
     missed, miss_delays = 0, []
     ok_ends: dict[str, list[float]] = {}  # task -> end times of fully successful instances
+    ok_ends_at: dict[tuple[str, str], list[float]] = {}  # (task, peer) -> the same, per peer
     for key, start in opened.items():
         results = finished.get(key)
         if not results:
@@ -117,6 +129,8 @@ def compute_metrics(
         last_end = max(item.t for item in results)
         if all(item.ok for item in results):
             ok_ends.setdefault(start.task_id, []).append(last_end)
+            if key in instance_peer:
+                ok_ends_at.setdefault((start.task_id, instance_peer[key]), []).append(last_end)
         late_s = max(0.0, last_end - start.deadline_at) if start.deadline_at is not None else 0.0
         if not all(item.ok for item in results) or late_s > 0:
             missed += 1
@@ -136,8 +150,12 @@ def compute_metrics(
 
     # Detection: from the failed device's last departure (or attacker drop) up to the start
     # of the redeployment. Recovery: from that start to the first instance of the task that
-    # fully succeeds after the redeployment ended. Live: these compare clocks of different
-    # processes, which start together to within the broker's latency.
+    # fully succeeds after the redeployment ended, among the instances run by the peer that
+    # redeployed (its slot: the other slots of a parallel task may never have broken). If no
+    # instance is known to have run at that peer, any instance of the task counts. Live: these
+    # compare clocks of different processes, which start together to within the broker's
+    # latency.
+    ran_at = {(key[1], peer) for key, peer in instance_peer.items()}  # (task, peer)
     detections, recoveries = [], []
     for rebind_id, start in rebind_starts.items():
         before = [t for t in gone.get(start.failed_device_id, ()) if t <= start.t]
@@ -146,7 +164,9 @@ def compute_metrics(
         finish = rebind_ends.get(rebind_id)
         if finish is None or not finish.ok:
             continue
-        after = [t for t in ok_ends.get(start.task_id, ()) if t >= finish.t]
+        here = start.task_id, start.node
+        ok_here = ok_ends_at.get(here, []) if here in ran_at else ok_ends.get(start.task_id, [])
+        after = [t for t in ok_here if t >= finish.t]
         if after:
             recoveries.append(min(after) - start.t)
 

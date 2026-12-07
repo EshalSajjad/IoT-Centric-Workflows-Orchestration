@@ -4,7 +4,18 @@ from __future__ import annotations
 
 import pytest
 
-from orchflow.core.events import TaskInstanceEnded, write_events
+from orchflow.core.events import (
+    Event,
+    MessageSent,
+    RebindEnded,
+    RebindStarted,
+    RunEnded,
+    RunStarted,
+    TaskInstanceEnded,
+    TaskInstanceStarted,
+    write_events,
+)
+from orchflow.core.messages import MsgKind
 from orchflow.core.testing import sample_events
 from orchflow.metrics.compute import compute_from_file, compute_metrics
 from orchflow.metrics.table1 import build_table1, estimate_95, write_table1_csv
@@ -70,3 +81,28 @@ def test_table1_from_files(tmp_path):
     out = tmp_path / "table.csv"
     write_table1_csv(out, rows)
     assert "overhead_messages" in out.read_text()
+
+
+def test_recovery_waits_for_the_redeployed_slot():
+    """Parallel task (one slot per peer): a redeployment at peer-a recovers when peer-a's
+    slot works again, not when the untouched slot at peer-b succeeds."""
+    n = "coord"
+    ev: list[Event] = [RunStarted(t=0, node=n, run_id="r", experiment="x", runtime="sim",
+                     orchestration="lom", seed=0, duration_s=300)]
+    inst = 0
+    for start in (0, 60, 120):
+        for peer, ok_at in (("peer-a", {0: 2, 60: None, 120: 122}[start]), ("peer-b", start + 2)):
+            inst += 1
+            ev.append(TaskInstanceStarted(t=start, node=n, task_id="4", instance=inst,
+                                          deadline_at=start + 40))
+            ev.append(MessageSent(t=start, node=n, msg_id=f"a{inst}", kind=MsgKind.TASK_ASSIGN,
+                                  src=n, dst=peer, task_id="4"))
+            if ok_at is not None:
+                ev.append(TaskInstanceEnded(t=ok_at, node=n, task_id="4", instance=inst, ok=True))
+    ev += [RebindStarted(t=58, node="peer-a", rebind_id="rb", task_id="4",
+                         service_name="traffic_flow_service", failed_device_id="dev-1"),
+           RebindEnded(t=59, node="peer-a", rebind_id="rb", new_device_id="dev-2", ok=True),
+           RunEnded(t=300, node=n, run_id="r")]
+    metrics = compute_metrics(sorted(ev, key=lambda e: e.t))
+    # peer-b succeeds at 62, but peer-a only at 122
+    assert metrics.mean_recovery_s == pytest.approx(122 - 58)
